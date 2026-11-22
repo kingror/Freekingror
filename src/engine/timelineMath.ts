@@ -2,6 +2,7 @@ import type {
   AspectRatio,
   AudioConfig,
   AudioKeyframe,
+  BezierCurvePoints,
   ChromaKeyConfig,
   ClipMaskShape,
   ClipTransform,
@@ -10,6 +11,7 @@ import type {
   Keyframe,
   SpeedRampPreset,
   TimelineClip,
+  TimelineMarker,
   TimelineTrack,
   TransitionConfig,
   TransitionType,
@@ -110,9 +112,108 @@ export function getProjectDuration(clips: TimelineClip[]): number {
   return clips.reduce((max, clip) => Math.max(max, clip.startTime + clip.duration), 0);
 }
 
-export function applyEasing(t: number, easing: EasingType): number {
+export const BEZIER_EASING_PRESETS: Record<
+  'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'spring',
+  BezierCurvePoints
+> = {
+  linear: [0, 0, 1, 1],
+  easeIn: [0.42, 0, 1, 1],
+  easeOut: [0, 0, 0.58, 1],
+  easeInOut: [0.42, 0, 0.58, 1],
+  spring: [0.22, 1.28, 0.36, 1],
+};
+
+export function getPresetBezierPoints(easing: EasingType): BezierCurvePoints {
+  switch (easing) {
+    case 'easeIn':
+      return [...BEZIER_EASING_PRESETS.easeIn] as BezierCurvePoints;
+    case 'easeOut':
+      return [...BEZIER_EASING_PRESETS.easeOut] as BezierCurvePoints;
+    case 'easeInOut':
+      return [...BEZIER_EASING_PRESETS.easeInOut] as BezierCurvePoints;
+    case 'linear':
+    default:
+      return [...BEZIER_EASING_PRESETS.linear] as BezierCurvePoints;
+  }
+}
+
+export function clampBezierPoints(pts: BezierCurvePoints): BezierCurvePoints {
+  return [
+    Number(clamp(pts[0], 0, 1).toFixed(2)),
+    Number(clamp(pts[1], -0.4, 1.4).toFixed(2)),
+    Number(clamp(pts[2], 0, 1).toFixed(2)),
+    Number(clamp(pts[3], -0.4, 1.4).toFixed(2)),
+  ];
+}
+
+function sampleCubicBezier1D(u: number, p1: number, p2: number): number {
+  const inv = 1 - u;
+  return 3 * inv * inv * u * p1 + 3 * inv * u * u * p2 + u * u * u;
+}
+
+function sampleCubicBezierDerivative(u: number, p1: number, p2: number): number {
+  const inv = 1 - u;
+  return 3 * inv * inv * p1 + 6 * inv * u * (p2 - p1) + 3 * u * u * (1 - p2);
+}
+
+/**
+ * Evaluates a CSS-style cubic-bezier(x1, y1, x2, y2) curve for normalized progress t in [0, 1].
+ */
+export function solveCubicBezier(
+  t: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): number {
+  const targetX = clamp(t, 0, 1);
+  if (targetX <= 0) return 0;
+  if (targetX >= 1) return 1;
+
+  const cx1 = clamp(x1, 0, 1);
+  const cx2 = clamp(x2, 0, 1);
+
+  if (Math.abs(cx1 - y1) < 1e-4 && Math.abs(cx2 - y2) < 1e-4) {
+    return targetX;
+  }
+
+  let u = targetX;
+  for (let i = 0; i < 6; i++) {
+    const err = sampleCubicBezier1D(u, cx1, cx2) - targetX;
+    if (Math.abs(err) < 1e-5) break;
+    const deriv = sampleCubicBezierDerivative(u, cx1, cx2);
+    if (Math.abs(deriv) < 1e-5) break;
+    u = clamp(u - err / deriv, 0, 1);
+  }
+
+  // Binary search refinement when Newton stalls near flat tangents
+  if (Math.abs(sampleCubicBezier1D(u, cx1, cx2) - targetX) > 1e-4) {
+    let lo = 0;
+    let hi = 1;
+    u = targetX;
+    for (let i = 0; i < 14; i++) {
+      const val = sampleCubicBezier1D(u, cx1, cx2);
+      if (Math.abs(val - targetX) < 1e-5) break;
+      if (val < targetX) lo = u;
+      else hi = u;
+      u = (lo + hi) * 0.5;
+    }
+  }
+
+  return sampleCubicBezier1D(u, y1, y2);
+}
+
+export function applyEasing(
+  t: number,
+  easing: EasingType,
+  bezier?: BezierCurvePoints
+): number {
   const u = clamp(t, 0, 1);
   switch (easing) {
+    case 'bezier': {
+      const pts = bezier ?? BEZIER_EASING_PRESETS.easeInOut;
+      return solveCubicBezier(u, pts[0], pts[1], pts[2], pts[3]);
+    }
     case 'easeIn':
       return u * u * u;
     case 'easeOut':
@@ -149,7 +250,7 @@ export function evaluateKeyframes(clip: TimelineClip, localTime: number): ClipTr
     const b = sorted[i + 1];
     if (t >= a.time && t <= b.time) {
       const span = Math.max(1e-5, b.time - a.time);
-      const progress = applyEasing((t - a.time) / span, b.easing);
+      const progress = applyEasing((t - a.time) / span, b.easing, b.bezier);
       const lerp = (v1: number, v2: number) => v1 + (v2 - v1) * progress;
       return {
         ...base,
@@ -193,7 +294,7 @@ export function evaluateAudioKeyframes(
     const b = sorted[i + 1];
     if (t >= a.time && t <= b.time) {
       const span = Math.max(1e-5, b.time - a.time);
-      const progress = applyEasing((t - a.time) / span, b.easing);
+      const progress = applyEasing((t - a.time) / span, b.easing, b.bezier);
       return {
         volume: a.volume + (b.volume - a.volume) * progress,
         pan: a.pan + (b.pan - a.pan) * progress,
@@ -264,12 +365,23 @@ export function splitClipAtTime(
     }
   }
 
+  const rawFadeIn = clip.kind === 'audio' ? clip.audio.fadeIn : clip.fadeIn ?? 0;
+  const rawFadeOut = clip.kind === 'audio' ? clip.audio.fadeOut : clip.fadeOut ?? 0;
+  const leftFadeIn = Number(Math.min(leftDuration, Math.max(0, rawFadeIn)).toFixed(2));
+  const rightFadeOut = Number(Math.min(rightDuration, Math.max(0, rawFadeOut)).toFixed(2));
+
   const leftClip: TimelineClip = {
     ...clip,
     duration: leftDuration,
     keyframes: leftKeyframes,
     audioKeyframes: leftAudioKf,
-    audio: { ...clip.audio },
+    fadeIn: leftFadeIn,
+    fadeOut: 0,
+    audio: {
+      ...clip.audio,
+      fadeIn: Number(Math.min(leftDuration, Math.max(0, clip.audio.fadeIn)).toFixed(2)),
+      fadeOut: 0,
+    },
     transform: { ...clip.transform },
     colorGrade: { ...clip.colorGrade },
     vfx: { ...clip.vfx },
@@ -288,7 +400,13 @@ export function splitClipAtTime(
     sourceOffset: Number((clip.sourceOffset + leftDuration * clip.speed).toFixed(3)),
     keyframes: rightKeyframes,
     audioKeyframes: rightAudioKf,
-    audio: { ...clip.audio },
+    fadeIn: 0,
+    fadeOut: rightFadeOut,
+    audio: {
+      ...clip.audio,
+      fadeIn: 0,
+      fadeOut: Number(Math.min(rightDuration, Math.max(0, clip.audio.fadeOut)).toFixed(2)),
+    },
     transform: { ...clip.transform },
     colorGrade: { ...clip.colorGrade },
     vfx: { ...clip.vfx },
@@ -586,9 +704,15 @@ export function computeGridAwareSnapResult(params: {
   markerTimes?: number[];
   snapEnabled: boolean;
   gridSnapEnabled: boolean;
+  beatSnapEnabled?: boolean;
+  beatMarkerTimes?: number[];
   gridStepSec: number;
   fps?: number;
-}): { time: number; snappedTo: number | null; snapKind: 'magnetic' | 'grid' | 'frame' | null } {
+}): {
+  time: number;
+  snappedTo: number | null;
+  snapKind: 'magnetic' | 'grid' | 'frame' | 'beat' | null;
+} {
   const {
     candidateTime,
     clips,
@@ -598,12 +722,21 @@ export function computeGridAwareSnapResult(params: {
     markerTimes = [],
     snapEnabled,
     gridSnapEnabled,
+    beatSnapEnabled = false,
+    beatMarkerTimes = [],
     gridStepSec,
     fps = 30,
   } = params;
 
   const safeCandidate = Math.max(0, candidateTime);
   const excluded = new Set(excludeClipIds);
+
+  if (beatSnapEnabled && beatMarkerTimes.length > 0) {
+    const nearest = findNearestBeatTime(safeCandidate, beatMarkerTimes);
+    if (nearest.snappedTo !== null) {
+      return { time: nearest.time, snappedTo: nearest.snappedTo, snapKind: 'beat' };
+    }
+  }
 
   if (snapEnabled) {
     const targets: number[] = [0, playhead, ...markerTimes];
@@ -876,4 +1009,266 @@ export function detectBeatMarkerTimes(
   return beats;
 }
 
+export function isTrackIsolatedUnlocked(
+  tracks: TimelineTrack[],
+  activeTrackId: string
+): boolean {
+  const others = tracks.filter((t) => t.id !== activeTrackId);
+  const active = tracks.find((t) => t.id === activeTrackId);
+  if (!active || others.length === 0) return false;
+  return !active.locked && others.every((t) => t.locked);
+}
+
+/**
+ * Locks every track except `activeTrackId` (which is kept unlocked).
+ * If all other tracks are already locked while `activeTrackId` is unlocked, unlocks all tracks.
+ */
+export function toggleLockAllOtherTracks(
+  tracks: TimelineTrack[],
+  activeTrackId: string
+): TimelineTrack[] {
+  const alreadyIsolated = isTrackIsolatedUnlocked(tracks, activeTrackId);
+  if (alreadyIsolated) {
+    return tracks.map((t) => ({ ...t, locked: false }));
+  }
+  return tracks.map((t) => ({
+    ...t,
+    locked: t.id !== activeTrackId,
+  }));
+}
+
+export function getClipFadeDurations(clip: TimelineClip): { fadeIn: number; fadeOut: number } {
+  const dur = Math.max(0, clip.duration);
+  const rawIn = clip.kind === 'audio' ? clip.audio.fadeIn : clip.fadeIn ?? 0;
+  const rawOut = clip.kind === 'audio' ? clip.audio.fadeOut : clip.fadeOut ?? 0;
+  const fadeIn = clamp(Number.isFinite(rawIn) ? rawIn : 0, 0, dur);
+  const fadeOut = clamp(Number.isFinite(rawOut) ? rawOut : 0, 0, Math.max(0, dur - fadeIn));
+  return {
+    fadeIn: Number(fadeIn.toFixed(2)),
+    fadeOut: Number(fadeOut.toFixed(2)),
+  };
+}
+
+export function clampClipFadeEdit(
+  clip: TimelineClip,
+  edge: 'fadeIn' | 'fadeOut',
+  candidateSeconds: number
+): number {
+  const { fadeIn, fadeOut } = getClipFadeDurations(clip);
+  const safeDur = Math.max(0, clip.duration);
+  const maxAllowed =
+    edge === 'fadeIn' ? Math.max(0, safeDur - fadeOut) : Math.max(0, safeDur - fadeIn);
+  const clamped = clamp(Number.isFinite(candidateSeconds) ? candidateSeconds : 0, 0, maxAllowed);
+  return Number(clamped.toFixed(2));
+}
+
+export function applyClipFadeEdit(
+  clip: TimelineClip,
+  edge: 'fadeIn' | 'fadeOut',
+  candidateSeconds: number
+): TimelineClip {
+  const nextVal = clampClipFadeEdit(clip, edge, candidateSeconds);
+  if (clip.kind === 'audio') {
+    return {
+      ...clip,
+      fadeIn: edge === 'fadeIn' ? nextVal : clip.fadeIn ?? clip.audio.fadeIn,
+      fadeOut: edge === 'fadeOut' ? nextVal : clip.fadeOut ?? clip.audio.fadeOut,
+      audio: {
+        ...clip.audio,
+        [edge]: nextVal,
+      },
+    };
+  }
+  if (clip.kind === 'video') {
+    return {
+      ...clip,
+      [edge]: nextVal,
+      audio: {
+        ...clip.audio,
+        [edge]: nextVal,
+      },
+    };
+  }
+  return {
+    ...clip,
+    [edge]: nextVal,
+  };
+}
+
+export function computeClipVisualFadeOpacity(clip: TimelineClip, localTime: number): number {
+  const fadeIn = clamp(clip.fadeIn ?? 0, 0, Math.max(0, clip.duration));
+  const fadeOut = clamp(clip.fadeOut ?? 0, 0, Math.max(0, clip.duration - fadeIn));
+  let mult = 1;
+  if (fadeIn > 0 && localTime < fadeIn) {
+    mult *= clamp(localTime / fadeIn, 0, 1);
+  }
+  const timeToEnd = clip.duration - localTime;
+  if (fadeOut > 0 && timeToEnd < fadeOut) {
+    mult *= clamp(timeToEnd / fadeOut, 0, 1);
+  }
+  return clamp(mult, 0, 1);
+}
+
+export function isBeatMarker(marker: TimelineMarker): boolean {
+  return (
+    marker.id.startsWith('mk_beat_') ||
+    marker.color.toLowerCase() === '#f97316' ||
+    marker.label.toLowerCase().includes('beat')
+  );
+}
+
+export function extractBeatMarkerTimes(markers: TimelineMarker[]): number[] {
+  const times = markers
+    .filter(isBeatMarker)
+    .map((m) => Number(Math.max(0, m.time).toFixed(3)))
+    .sort((a, b) => a - b);
+  const unique: number[] = [];
+  for (const t of times) {
+    if (unique.length === 0 || Math.abs(t - unique[unique.length - 1]) > 1e-4) {
+      unique.push(t);
+    }
+  }
+  return unique;
+}
+
+export function findNearestBeatTime(
+  candidateTime: number,
+  beatTimes: number[]
+): { time: number; snappedTo: number | null } {
+  const safeCandidate = Math.max(0, Number.isFinite(candidateTime) ? candidateTime : 0);
+  if (beatTimes.length === 0) {
+    return { time: Number(safeCandidate.toFixed(3)), snappedTo: null };
+  }
+  let best = beatTimes[0];
+  let bestDist = Math.abs(safeCandidate - best);
+  for (let i = 1; i < beatTimes.length; i++) {
+    const t = beatTimes[i];
+    const dist = Math.abs(safeCandidate - t);
+    if (dist < bestDist - 1e-6) {
+      bestDist = dist;
+      best = t;
+    }
+  }
+  const rounded = Math.max(0, Number(best.toFixed(3)));
+  return { time: rounded, snappedTo: rounded };
+}
+
+export function alignClipsToBeatMarkers(params: {
+  clips: TimelineClip[];
+  tracks: TimelineTrack[];
+  beatTimes: number[];
+  excludeClipIds?: string[];
+  preserveOriginClips?: boolean;
+  targetClipIds?: string[];
+}): TimelineClip[] {
+  const {
+    clips,
+    tracks,
+    beatTimes,
+    excludeClipIds = [],
+    preserveOriginClips = false,
+    targetClipIds,
+  } = params;
+  if (beatTimes.length === 0) return clips;
+
+  const lockedTrackIds = new Set(tracks.filter((t) => t.locked).map((t) => t.id));
+  const excluded = new Set(excludeClipIds);
+  const targetSet = targetClipIds ? new Set(targetClipIds) : null;
+
+  return clips.map((clip) => {
+    if (lockedTrackIds.has(clip.trackId) || excluded.has(clip.id)) return clip;
+    if (targetSet && !targetSet.has(clip.id)) return clip;
+    if (preserveOriginClips && clip.startTime <= 0.001) return clip;
+    const { time } = findNearestBeatTime(clip.startTime, beatTimes);
+    if (Math.abs(time - clip.startTime) <= 1e-4) return clip;
+    return { ...clip, startTime: time };
+  });
+}
+
+export const MIN_WAVEFORM_ZOOM = 0.5;
+export const MAX_WAVEFORM_ZOOM = 4.0;
+export const WAVEFORM_ZOOM_STEP = 0.5;
+
+export function clampWaveformVerticalZoom(zoom: number): number {
+  const safe = Number.isFinite(zoom) ? zoom : 1;
+  const clamped = clamp(safe, MIN_WAVEFORM_ZOOM, MAX_WAVEFORM_ZOOM);
+  return Number((Math.round(clamped * 10) / 10).toFixed(1));
+}
+
+export function computeWaveformBarHeightPct(
+  sampleValue: number,
+  verticalZoom = 1
+): number {
+  const safeSample = clamp(Number.isFinite(sampleValue) ? sampleValue : 0, 0, 1);
+  const safeZoom = clampWaveformVerticalZoom(verticalZoom);
+  return Math.round(clamp(safeSample * 75 * safeZoom, 4, 96));
+}
+
+export function isWaveformPeakHot(
+  sampleValue: number,
+  verticalZoom = 1
+): boolean {
+  const safeSample = clamp(Number.isFinite(sampleValue) ? sampleValue : 0, 0, 1);
+  const safeZoom = clampWaveformVerticalZoom(verticalZoom);
+  return safeSample * safeZoom >= 0.85;
+}
+
+export function canDeleteTrack(tracks: TimelineTrack[]): boolean {
+  return tracks.length > 1;
+}
+
+export interface TrackDeletionSummary {
+  trackId: string;
+  trackLabel: string;
+  clipCount: number;
+  clipNames: string[];
+  totalClipDurationSec: number;
+}
+
+export function getTrackDeletionSummary(
+  track: TimelineTrack,
+  clips: TimelineClip[]
+): TrackDeletionSummary {
+  const trackClips = clips.filter((c) => c.trackId === track.id);
+  const totalClipDurationSec = Number(
+    trackClips.reduce((sum, c) => sum + Math.max(0, c.duration), 0).toFixed(1)
+  );
+  return {
+    trackId: track.id,
+    trackLabel: track.label,
+    clipCount: trackClips.length,
+    clipNames: trackClips.map((c) => c.name),
+    totalClipDurationSec,
+  };
+}
+
+export function computeTimelineWheelDelta(params: {
+  deltaX: number;
+  deltaY: number;
+  shiftKey: boolean;
+  hasVerticalOverflow: boolean;
+}): { scrollLeftDelta: number; scrollTopDelta: number } {
+  const { deltaX, deltaY, shiftKey, hasVerticalOverflow } = params;
+  if (Math.abs(deltaX) > Math.abs(deltaY)) {
+    return { scrollLeftDelta: deltaX, scrollTopDelta: 0 };
+  }
+  if (shiftKey || !hasVerticalOverflow) {
+    return { scrollLeftDelta: deltaY, scrollTopDelta: 0 };
+  }
+  return { scrollLeftDelta: 0, scrollTopDelta: deltaY };
+}
+
+export function computeTimelinePanOffset(params: {
+  origScrollLeft: number;
+  origScrollTop: number;
+  startX: number;
+  startY: number;
+  currX: number;
+  currY: number;
+}): { scrollLeft: number; scrollTop: number } {
+  return {
+    scrollLeft: Math.max(0, Math.round(params.origScrollLeft - (params.currX - params.startX))),
+    scrollTop: Math.max(0, Math.round(params.origScrollTop - (params.currY - params.startY))),
+  };
+}
 

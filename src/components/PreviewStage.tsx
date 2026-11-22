@@ -32,6 +32,7 @@ import {
   hitTestPreviewPoint,
 } from '../engine/previewGizmo';
 import type { LiveAudioLevelSnapshot } from '../engine/audioEngine';
+import { captureCanvasThumbnailDataUrl } from '../engine/projectStorage';
 import { HistogramScope } from './HistogramScope';
 
 interface PreviewStageProps {
@@ -70,6 +71,7 @@ interface PreviewStageProps {
   previewLutOverride?: { clipId: string; lutId: string } | null;
   previewTransitionOverride?: { clipId: string; type: TransitionType; progress: number } | null;
   preferProxy?: boolean;
+  captureThumbnailRef?: React.MutableRefObject<(() => string | undefined) | null>;
 }
 
 const SHUTTLE_RATES = [0.5, 1, 1.5, 2] as const;
@@ -107,6 +109,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
   previewLutOverride = null,
   previewTransitionOverride = null,
   preferProxy = true,
+  captureThumbnailRef,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -224,6 +227,59 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     dims.width,
     dims.height,
     renderTick,
+  ]);
+
+  useEffect(() => {
+    if (!captureThumbnailRef) return;
+    captureThumbnailRef.current = () => {
+      if (typeof document === 'undefined' || clips.length === 0) {
+        return undefined;
+      }
+      const tempCanvas = document.createElement('canvas');
+      tempCanvas.width = dims.width;
+      tempCanvas.height = dims.height;
+      const tempCtx = tempCanvas.getContext('2d');
+      if (tempCtx) {
+        try {
+          renderCompositeFrame({
+            ctx: tempCtx,
+            width: dims.width,
+            height: dims.height,
+            playhead,
+            clips,
+            tracks,
+            assets,
+            cache,
+            isPlaying: false,
+            showSafeMargins: false,
+            computeHistogram: false,
+            showSelectionBox: false,
+            previewLutOverride,
+            previewTransitionOverride,
+            preferProxy: false,
+          });
+          const captured = captureCanvasThumbnailDataUrl(tempCanvas, 320, 0.74);
+          if (captured) return captured;
+        } catch {
+          // Fall back to live canvas capture below
+        }
+      }
+      return captureCanvasThumbnailDataUrl(canvasRef.current, 320, 0.74);
+    };
+    return () => {
+      captureThumbnailRef.current = null;
+    };
+  }, [
+    captureThumbnailRef,
+    dims.width,
+    dims.height,
+    playhead,
+    clips,
+    tracks,
+    assets,
+    cache,
+    previewLutOverride,
+    previewTransitionOverride,
   ]);
 
   const toCanvasCoords = (clientX: number, clientY: number) => {

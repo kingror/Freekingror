@@ -10,6 +10,7 @@ import {
 import {
   DEFAULT_VFX,
   clamp,
+  computeClipVisualFadeOpacity,
   evaluateKeyframes,
   getEffectiveSpeedAtTime,
 } from './timelineMath';
@@ -345,9 +346,15 @@ function drawTextOverlay(
       ? computeTransitionFrameState(activeTransType, transProgress, width, height)
       : null;
 
+  const clipFadeAlpha = computeClipVisualFadeOpacity(clip, localTime);
   const animIn = shouldAnimate ? clamp(localTime / 0.45, 0, 1) : 1;
   const animOut = shouldAnimate ? clamp((clip.duration - localTime) / 0.35, 0, 1) : 1;
-  let alpha = tf.opacity * mp.opacityMult * Math.min(1, animOut) * (transState?.opacity ?? 1);
+  let alpha =
+    tf.opacity *
+    mp.opacityMult *
+    clipFadeAlpha *
+    Math.min(1, animOut) *
+    (transState?.opacity ?? 1);
   let offsetY = (transState?.offsetY ?? 0) + mp.dy * height;
   let offsetX = (transState?.offsetX ?? 0) + mp.dx * width;
   let scaleAnim = (transState?.scale ?? 1) * mp.scaleMult;
@@ -609,8 +616,13 @@ function drawEmojiOverlay(
       break;
   }
 
+  const clipFadeAlpha = computeClipVisualFadeOpacity(clip, localTime);
   ctx.save();
-  ctx.globalAlpha = clamp(tf.opacity * mp.opacityMult * animAlpha * (transState?.opacity ?? 1), 0, 1);
+  ctx.globalAlpha = clamp(
+    tf.opacity * mp.opacityMult * clipFadeAlpha * animAlpha * (transState?.opacity ?? 1),
+    0,
+    1
+  );
   const px = width / 2 + tf.x * width + mp.dx * width + (transState?.offsetX ?? 0);
   const py = height / 2 + tf.y * height + mp.dy * height + animOffsetY + (transState?.offsetY ?? 0);
   ctx.translate(px, py);
@@ -814,7 +826,8 @@ export function renderCompositeFrame(options: RenderFrameOptions): HistogramData
       }
     }
 
-    const transOpacity = transState.opacity * mp.opacityMult;
+    const clipFadeAlpha = computeClipVisualFadeOpacity(clip, localTime);
+    const transOpacity = transState.opacity * mp.opacityMult * clipFadeAlpha;
     const transOffsetX = transState.offsetX + mp.dx * width;
     const transOffsetY = transState.offsetY + mp.dy * height;
     const transScale = transState.scale * mp.scaleMult;

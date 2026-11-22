@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type {
   AspectRatio,
+  BezierCurvePoints,
   EasingType,
   EmojiAnimationType,
   EmojiStyleType,
@@ -42,12 +43,16 @@ import {
   DEFAULT_TRANSFORM,
   DEFAULT_VFX,
   adjustClipDuration,
+  alignClipsToBeatMarkers,
   appendClipAtBack,
+  applyClipFadeEdit,
   applyTransitionBetweenClips,
   compactTrackGaps,
   computeAutoDuckKeyframes,
   detectBeatMarkerTimes,
   evaluateKeyframes,
+  extractBeatMarkerTimes,
+  findNearestBeatTime,
   findTimelineClipSeams,
   getProjectDuration,
   insertClipAtFront,
@@ -55,8 +60,8 @@ import {
   isClipCompatibleWithTrack,
   moveClipToTrackAndTime,
   nudgeClipStart,
-  rippleDeleteClip,
   splitClipAtTime,
+  toggleLockAllOtherTracks,
   type TimelineClipSeam,
 } from './engine/timelineMath';
 import { inspectMediaFileSpec } from './engine/formatInspector';
@@ -86,6 +91,8 @@ import { MediaVaultPanel } from './components/MediaVaultPanel';
 import { FormatsModal } from './components/FormatsModal';
 import { ExportModal } from './components/ExportModal';
 import { TransitionLibraryModal } from './components/TransitionLibraryModal';
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
+import { ButtonNameHint } from './components/ButtonNameHint';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
 import { HomeScreen } from './components/HomeScreen';
@@ -178,6 +185,7 @@ export default function App() {
   const [zoomPxPerSec, setZoomPxPerSec] = useState(64);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [gridSnapEnabled, setGridSnapEnabled] = useState(true);
+  const [beatSnapEnabled, setBeatSnapEnabled] = useState(false);
   const [rippleEnabled, setRippleEnabled] = useState(true);
   const [isNormalizingAudio, setIsNormalizingAudio] = useState(false);
   const [normalizeStatusMessage, setNormalizeStatusMessage] = useState<string | null>(null);
@@ -190,6 +198,7 @@ export default function App() {
   const [formatsModalOpen, setFormatsModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [transitionLibraryOpen, setTransitionLibraryOpen] = useState(false);
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
   const [audioMixerOpen, setAudioMixerOpen] = useState(false);
   const [masterVolumePct, setMasterVolumePct] = useState(100);
   const [masterMuted, setMasterMuted] = useState(false);
@@ -210,6 +219,7 @@ export default function App() {
   const [proxyPlaybackEnabled, setProxyPlaybackEnabled] = useState<boolean>(true);
   const proxyStartedIdsRef = useRef<Set<string>>(new Set());
   const proxyBlobUrlsRef = useRef<string[]>([]);
+  const stageThumbnailRef = useRef<(() => string | undefined) | null>(null);
 
   const [hoveredLutId, setHoveredLutId] = useState<string | null>(null);
   const [hoveredTransitionType, setHoveredTransitionType] = useState<TransitionType | null>(null);
@@ -447,23 +457,29 @@ export default function App() {
     setMarkers((prev) => prev.filter((m) => m.id !== markerId));
   }, []);
 
-  const handleAutoBeatMarkers = useCallback(() => {
-    const audioClip =
-      (selectedClip && selectedClip.kind === 'audio' ? selectedClip : null) ??
-      clips.find((c) => c.kind === 'audio') ??
-      clips.find((c) => c.kind === 'video');
-    if (!audioClip) return;
-    const asset = assets.find((a) => a.id === audioClip.assetId);
-    const beatTimes = detectBeatMarkerTimes(
-      asset?.waveform,
-      audioClip.startTime,
-      audioClip.duration,
-      0.8,
-      12
-    );
-    setMarkers((prev) => {
-      const next = [...prev.filter((m) => !m.id.startsWith('mk_beat_'))];
-      beatTimes.forEach((time, idx) => {
+  const detectAndBuildBeatMarkers = useCallback(
+    (baseMarkers: TimelineMarker[]) => {
+      const audioClip =
+        (selectedClip && selectedClip.kind === 'audio' ? selectedClip : null) ??
+        clips.find((c) => c.kind === 'audio') ??
+        clips.find((c) => c.kind === 'video');
+      if (!audioClip) {
+        return {
+          nextMarkers: baseMarkers,
+          beatTimes: extractBeatMarkerTimes(baseMarkers),
+          sourceClipId: null as string | null,
+        };
+      }
+      const asset = assets.find((a) => a.id === audioClip.assetId);
+      const detected = detectBeatMarkerTimes(
+        asset?.waveform,
+        audioClip.startTime,
+        audioClip.duration,
+        0.8,
+        12
+      );
+      const next = [...baseMarkers.filter((m) => !m.id.startsWith('mk_beat_'))];
+      detected.forEach((time, idx) => {
         if (!next.some((m) => Math.abs(m.time - time) < 0.25)) {
           next.push({
             id: `mk_beat_${idx}_${Math.round(time * 100)}`,
@@ -473,9 +489,62 @@ export default function App() {
           });
         }
       });
-      return next.sort((a, b) => a.time - b.time);
-    });
-  }, [selectedClip, clips, assets]);
+      next.sort((a, b) => a.time - b.time);
+      return {
+        nextMarkers: next,
+        beatTimes: extractBeatMarkerTimes(next),
+        sourceClipId: audioClip.kind === 'audio' ? audioClip.id : null,
+      };
+    },
+    [selectedClip, clips, assets]
+  );
+
+  const handleAutoBeatMarkers = useCallback(() => {
+    const { nextMarkers, beatTimes, sourceClipId } = detectAndBuildBeatMarkers(markers);
+    setMarkers(nextMarkers);
+    if (beatSnapEnabled && beatTimes.length > 0) {
+      const aligned = alignClipsToBeatMarkers({
+        clips,
+        tracks,
+        beatTimes,
+        excludeClipIds: sourceClipId ? [sourceClipId] : [],
+        preserveOriginClips: true,
+      });
+      if (aligned.some((c, i) => c.startTime !== clips[i]?.startTime)) {
+        commitMutation(aligned);
+      }
+    }
+  }, [markers, detectAndBuildBeatMarkers, beatSnapEnabled, clips, tracks, commitMutation]);
+
+  const handleToggleBeatSnap = useCallback(() => {
+    const nextEnabled = !beatSnapEnabled;
+    setBeatSnapEnabled(nextEnabled);
+    if (!nextEnabled) return;
+
+    let beatTimes = extractBeatMarkerTimes(markers);
+    let sourceClipId: string | null =
+      clips.find((c) => c.kind === 'audio' && c.startTime <= 0.001)?.id ?? null;
+
+    if (beatTimes.length === 0) {
+      const detected = detectAndBuildBeatMarkers(markers);
+      setMarkers(detected.nextMarkers);
+      beatTimes = detected.beatTimes;
+      sourceClipId = detected.sourceClipId ?? sourceClipId;
+    }
+
+    if (beatTimes.length > 0) {
+      const aligned = alignClipsToBeatMarkers({
+        clips,
+        tracks,
+        beatTimes,
+        excludeClipIds: sourceClipId ? [sourceClipId] : [],
+        preserveOriginClips: true,
+      });
+      if (aligned.some((c, i) => c.startTime !== clips[i]?.startTime)) {
+        commitMutation(aligned);
+      }
+    }
+  }, [beatSnapEnabled, markers, clips, tracks, detectAndBuildBeatMarkers, commitMutation]);
 
   useEffect(() => {
     if (screenMode !== 'editor') return;
@@ -544,6 +613,9 @@ export default function App() {
           e.preventDefault();
           handleDeleteClip();
         }
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsModalOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -638,7 +710,7 @@ export default function App() {
   );
 
   const handleAddKeyframe = useCallback(
-    (clipId: string, easing: EasingType) => {
+    (clipId: string, easing: EasingType, bezier?: BezierCurvePoints) => {
       const target = clips.find((c) => c.id === clipId);
       if (!target) return;
       const localTime = Number(
@@ -649,6 +721,7 @@ export default function App() {
         id: `kf_${Date.now().toString(36)}`,
         time: localTime,
         easing,
+        ...(bezier ? { bezier: [...bezier] as BezierCurvePoints } : {}),
         x: currentTf.x,
         y: currentTf.y,
         scale: currentTf.scale,
@@ -664,6 +737,35 @@ export default function App() {
       commitMutation(nextClips);
     },
     [clips, playhead, commitMutation]
+  );
+
+  const handleUpdateKeyframe = useCallback(
+    (
+      clipId: string,
+      keyframeId: string,
+      patch: { easing?: EasingType; bezier?: BezierCurvePoints }
+    ) => {
+      setClips((prev) =>
+        prev.map((c) => {
+          if (c.id !== clipId) return c;
+          return {
+            ...c,
+            keyframes: c.keyframes.map((k) =>
+              k.id === keyframeId
+                ? {
+                    ...k,
+                    ...(patch.easing !== undefined ? { easing: patch.easing } : {}),
+                    ...(patch.bezier !== undefined
+                      ? { bezier: [...patch.bezier] as BezierCurvePoints }
+                      : {}),
+                  }
+                : k
+            ),
+          };
+        })
+      );
+    },
+    []
   );
 
   const handleRemoveKeyframe = useCallback(
@@ -762,12 +864,17 @@ export default function App() {
 
       const resolvedTrackId = targetTrack?.id ?? trackId;
       const isOverlay = targetTrack?.type === 'overlay';
-      const defaultStart =
+      const rawStart =
         explicitTime !== undefined
           ? explicitTime
           : placement === 'time' || isOverlay || asset.audioSubType === 'sfx' || asset.audioSubType === 'voiceover'
           ? playhead
           : 0;
+      const beatTimes = beatSnapEnabled ? extractBeatMarkerTimes(markers) : [];
+      const defaultStart =
+        beatSnapEnabled && beatTimes.length > 0 && (placement === 'time' || explicitTime !== undefined)
+          ? findNearestBeatTime(rawStart, beatTimes).time
+          : rawStart;
 
       const newClip: TimelineClip = {
         id: `clip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
@@ -815,7 +922,7 @@ export default function App() {
       setSelectedClipId(newClip.id);
       setMobileSheet('none');
     },
-    [clips, tracks, playhead, rippleEnabled, commitMutation]
+    [clips, tracks, playhead, rippleEnabled, beatSnapEnabled, markers, commitMutation]
   );
 
   const handleDropAsset = useCallback(
@@ -1435,11 +1542,28 @@ export default function App() {
     []
   );
 
+  const handleChangeClipFade = useCallback(
+    (clipId: string, edge: 'fadeIn' | 'fadeOut', seconds: number) => {
+      setClips((prev) =>
+        prev.map((c) => (c.id === clipId ? applyClipFadeEdit(c, edge, seconds) : c))
+      );
+    },
+    []
+  );
+
   const handleToggleTrackFlag = useCallback(
     (trackId: string, flag: 'muted' | 'locked' | 'hidden' | 'solo') => {
       const next = tracks.map((t) =>
         t.id === trackId ? { ...t, [flag]: !t[flag] } : t
       );
+      commitMutation(clips, next);
+    },
+    [clips, tracks, commitMutation]
+  );
+
+  const handleLockOtherTracks = useCallback(
+    (trackId: string) => {
+      const next = toggleLockAllOtherTracks(tracks, trackId);
       commitMutation(clips, next);
     },
     [clips, tracks, commitMutation]
@@ -1469,11 +1593,29 @@ export default function App() {
 
   const handleDeleteTrack = useCallback(
     (trackId: string) => {
+      if (tracks.length <= 1) return;
       const nextTracks = tracks.filter((t) => t.id !== trackId);
+      const removedClipIds = new Set(
+        clips.filter((c) => c.trackId === trackId).map((c) => c.id)
+      );
       const nextClips = clips.filter((c) => c.trackId !== trackId);
       commitMutation(nextClips, nextTracks);
+      if (removedClipIds.size > 0) {
+        const remainingIds = selectedClipIds.filter((id) => !removedClipIds.has(id));
+        if (remainingIds.length > 0) {
+          setSelectedClipIds(remainingIds);
+          setSelectedClipId(
+            selectedClipId && !removedClipIds.has(selectedClipId)
+              ? selectedClipId
+              : remainingIds[0]
+          );
+        } else {
+          const fallbackId = nextClips[0]?.id ?? null;
+          selectSingleClip(fallbackId);
+        }
+      }
     },
-    [clips, tracks, commitMutation]
+    [clips, tracks, selectedClipId, selectedClipIds, selectSingleClip, commitMutation]
   );
 
   const handleCompactGaps = useCallback(() => {
@@ -1612,6 +1754,7 @@ export default function App() {
       onUpdateClip={handleUpdateClip}
       onAdjustDuration={handleAdjustDuration}
       onAddKeyframe={handleAddKeyframe}
+      onUpdateKeyframe={handleUpdateKeyframe}
       onRemoveKeyframe={handleRemoveKeyframe}
       onAddAudioKeyframe={handleAddAudioKeyframe}
       onRemoveAudioKeyframe={handleRemoveAudioKeyframe}
@@ -1719,33 +1862,40 @@ export default function App() {
       const visualAsset = visualClip
         ? assets.find((a) => a.id === visualClip.assetId)
         : undefined;
+      const stageCapture = clips.length > 0 ? stageThumbnailRef.current?.() : undefined;
+      const fallbackAssetThumb =
+        visualAsset && !visualAsset.src.startsWith('blob:') ? visualAsset.src : undefined;
       const effectiveExports = overrideExportCount ?? exportedCount;
       const nowTs = Date.now();
-      const nextRecord: SavedProjectRecord = {
-        id: activeProjectId,
-        title: projectTitle.trim() || 'Untitled Project',
-        aspectRatio,
-        tracks,
-        clips,
-        markers,
-        playhead,
-        durationSec: Number(getProjectDuration(clips).toFixed(1)),
-        progressPct: computeProjectProgress({
-          clips,
+      setSavedProjects((prev) => {
+        const existingRecord = prev.find((p) => p.id === activeProjectId);
+        const thumbnailSrc =
+          clips.length === 0
+            ? undefined
+            : stageCapture ?? existingRecord?.thumbnailSrc ?? fallbackAssetThumb;
+        const nextRecord: SavedProjectRecord = {
+          id: activeProjectId,
+          title: projectTitle.trim() || 'Untitled Project',
+          aspectRatio,
           tracks,
+          clips,
+          markers,
           playhead,
+          durationSec: Number(getProjectDuration(clips).toFixed(1)),
+          progressPct: computeProjectProgress({
+            clips,
+            tracks,
+            playhead,
+            exportedCount: effectiveExports,
+          }),
+          createdAt: projectCreatedAt,
+          updatedAt: nowTs,
+          thumbnailSrc,
+          clipCount: clips.length,
           exportedCount: effectiveExports,
-        }),
-        createdAt: projectCreatedAt,
-        updatedAt: nowTs,
-        thumbnailSrc:
-          visualAsset && !visualAsset.src.startsWith('blob:')
-            ? visualAsset.src
-            : undefined,
-        clipCount: clips.length,
-        exportedCount: effectiveExports,
-      };
-      setSavedProjects((prev) => upsertSavedProject(nextRecord, prev));
+        };
+        return upsertSavedProject(nextRecord, prev);
+      });
       setLastSavedAt(nowTs);
     },
     [
@@ -1876,6 +2026,7 @@ export default function App() {
           onOpenFormats={() => setFormatsModalOpen(true)}
         />
         <FormatsModal open={formatsModalOpen} onClose={() => setFormatsModalOpen(false)} />
+        <ButtonNameHint />
         <OfflineIndicator />
         {screenMode === 'splash' && (
           <SplashScreen
@@ -1913,6 +2064,7 @@ export default function App() {
         onRedo={handleRedo}
         onOpenFormats={() => setFormatsModalOpen(true)}
         onOpenExport={() => setExportModalOpen(true)}
+        onOpenShortcuts={() => setShortcutsModalOpen(true)}
         onBackToHome={handleBackToHome}
         autoSaveState={autoSaveState}
         lastSavedAt={lastSavedAt}
@@ -1970,6 +2122,7 @@ export default function App() {
           previewLutOverride={previewLutOverride}
           previewTransitionOverride={previewTransitionOverride}
           preferProxy={proxyPlaybackEnabled}
+          captureThumbnailRef={stageThumbnailRef}
         />
       </main>
 
@@ -1986,6 +2139,7 @@ export default function App() {
         zoomPxPerSec={zoomPxPerSec}
         snapEnabled={snapEnabled}
         gridSnapEnabled={gridSnapEnabled}
+        beatSnapEnabled={beatSnapEnabled}
         rippleEnabled={rippleEnabled}
         onSelectClip={(id) => {
           selectSingleClip(id);
@@ -1996,8 +2150,10 @@ export default function App() {
         onZoomChange={setZoomPxPerSec}
         onToggleSnap={() => setSnapEnabled((s) => !s)}
         onToggleGridSnap={() => setGridSnapEnabled((g) => !g)}
+        onToggleBeatSnap={handleToggleBeatSnap}
         onToggleRipple={() => setRippleEnabled((r) => !r)}
         onToggleTrackFlag={handleToggleTrackFlag}
+        onLockOtherTracks={handleLockOtherTracks}
         onOpenAddMedia={(mode) => setAddMediaModal({ open: true, mode })}
         onDeleteTrack={handleDeleteTrack}
         onAddMarker={handleAddMarker}
@@ -2007,6 +2163,7 @@ export default function App() {
         onMoveClip={handleMoveClip}
         onMoveSelectedClips={handleMoveSelectedClips}
         onTrimClip={handleTrimClip}
+        onChangeClipFade={handleChangeClipFade}
         onCommitDragHistory={handleCommitClipHistory}
         onNudgeClip={handleNudgeClip}
         onSplitClip={handleSplitAtPlayhead}
@@ -2033,6 +2190,7 @@ export default function App() {
         onChangeMasterVolume={setMasterVolumePct}
         onToggleMasterMute={() => setMasterMuted((m) => !m)}
         onAddAudioTrack={() => handleAddTrack('audio')}
+        onAddTrack={handleAddTrack}
         onResetMix={handleResetMix}
       />
 
@@ -2261,6 +2419,11 @@ export default function App() {
           });
         }}
       />
+      <KeyboardShortcutsModal
+        open={shortcutsModalOpen}
+        onClose={() => setShortcutsModalOpen(false)}
+      />
+      <ButtonNameHint />
       <OfflineIndicator />
     </div>
   );

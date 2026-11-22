@@ -7,27 +7,44 @@ import {
   DEFAULT_TRANSFORM,
   DEFAULT_VFX,
   adjustClipDuration,
+  alignClipsToBeatMarkers,
   appendClipAtBack,
+  applyClipFadeEdit,
+  canDeleteTrack,
+  clampClipFadeEdit,
   clampTrimEdit,
+  clampWaveformVerticalZoom,
   compactTrackGaps,
   computeAudioGainAtTime,
   computeAutoDuckKeyframes,
+  computeClipVisualFadeOpacity,
   computeSnapResult,
+  computeTimelinePanOffset,
+  computeTimelineWheelDelta,
+  computeWaveformBarHeightPct,
   evaluateAudioKeyframes,
   evaluateKeyframes,
+  extractBeatMarkerTimes,
+  findNearestBeatTime,
   findSnapTime,
   formatTimecode,
   getCanvasDimensions,
+  getClipFadeDurations,
   getEffectiveSpeedAtTime,
   getProjectDuration,
+  getTrackDeletionSummary,
   insertClipAtFront,
   insertClipAtTime,
+  isTrackIsolatedUnlocked,
+  isWaveformPeakHot,
   moveClipToTrackAndTime,
   nudgeClipStart,
   rippleDeleteClip,
+  solveCubicBezier,
   splitClipAtTime,
+  toggleLockAllOtherTracks,
 } from './timelineMath';
-import type { TimelineClip, TimelineTrack } from '../types/editor';
+import type { TimelineClip, TimelineMarker, TimelineTrack } from '../types/editor';
 
 function makeClip(overrides: Partial<TimelineClip> = {}): TimelineClip {
   return {
@@ -388,3 +405,243 @@ test('getTimelineGridStep, quantizeToFrameBoundary, and computeGridAwareSnapResu
   assert.equal(frameHit.snapKind, 'frame');
   assert.equal(frameHit.time, 2.2);
 });
+
+test('solveCubicBezier and evaluateKeyframes evaluate custom Bezier easing curves accurately', () => {
+  // Linear Bezier [0, 0, 1, 1]
+  assert.ok(Math.abs(solveCubicBezier(0.25, 0, 0, 1, 1) - 0.25) < 1e-4);
+  assert.ok(Math.abs(solveCubicBezier(0.75, 0, 0, 1, 1) - 0.75) < 1e-4);
+
+  // Steep ease-out Bezier [0, 1, 0.2, 1] accelerates early
+  const fastEarly = solveCubicBezier(0.2, 0, 1, 0.2, 1);
+  assert.ok(fastEarly > 0.55);
+
+  // Overshoot spring Bezier [0.22, 1.35, 0.36, 1] exceeds 1 mid-curve
+  const overshoot = solveCubicBezier(0.6, 0.22, 1.35, 0.36, 1);
+  assert.ok(overshoot > 1.0);
+
+  const clip = makeClip({
+    keyframes: [
+      { id: 'k1', time: 0, easing: 'linear', x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
+      {
+        id: 'k2',
+        time: 4,
+        easing: 'bezier',
+        bezier: [0, 1, 0.2, 1],
+        x: 0.5,
+        y: 0,
+        scale: 2,
+        rotation: 0,
+        opacity: 1,
+      },
+    ],
+  });
+  const tf = evaluateKeyframes(clip, 1); // t = 0.25 -> steep ease-out > 0.5
+  assert.ok(tf.scale > 1.55);
+  assert.ok(tf.x > 0.27);
+});
+
+test('toggleLockAllOtherTracks isolates a track and toggles unlock cleanly', () => {
+  const sampleTracks: TimelineTrack[] = [
+    { id: 't1', type: 'text', role: 'titles', label: 'T1', muted: false, locked: false, hidden: false },
+    { id: 'v1', type: 'video', role: 'main', label: 'V1', muted: false, locked: true, hidden: false },
+    { id: 'a1', type: 'audio', role: 'music', label: 'A1', muted: false, locked: false, hidden: false },
+  ];
+
+  // Lock all others except v1 (also unlocks v1)
+  const isolatedV1 = toggleLockAllOtherTracks(sampleTracks, 'v1');
+  assert.equal(isolatedV1.find((t) => t.id === 'v1')?.locked, false);
+  assert.equal(isolatedV1.find((t) => t.id === 't1')?.locked, true);
+  assert.equal(isolatedV1.find((t) => t.id === 'a1')?.locked, true);
+  assert.equal(isTrackIsolatedUnlocked(isolatedV1, 'v1'), true);
+
+  // Calling again on the already-isolated track unlocks all tracks
+  const unlockedAll = toggleLockAllOtherTracks(isolatedV1, 'v1');
+  assert.ok(unlockedAll.every((t) => !t.locked));
+  assert.equal(isTrackIsolatedUnlocked(unlockedAll, 'v1'), false);
+});
+
+test('getClipFadeDurations, clampClipFadeEdit, applyClipFadeEdit, and computeClipVisualFadeOpacity manage fade handles cleanly', () => {
+  const videoClip = makeClip({ kind: 'video', duration: 5.0 });
+  assert.deepEqual(getClipFadeDurations(videoClip), { fadeIn: 0, fadeOut: 0 });
+  assert.equal(computeClipVisualFadeOpacity(videoClip, 0), 1);
+
+  const withFadeIn = applyClipFadeEdit(videoClip, 'fadeIn', 1.5);
+  assert.equal(withFadeIn.fadeIn, 1.5);
+  assert.equal(withFadeIn.audio.fadeIn, 1.5);
+  assert.equal(computeClipVisualFadeOpacity(withFadeIn, 0), 0);
+  assert.ok(Math.abs(computeClipVisualFadeOpacity(withFadeIn, 0.75) - 0.5) < 1e-6);
+  assert.equal(computeClipVisualFadeOpacity(withFadeIn, 2.5), 1);
+
+  // Fade out cannot cross fade in (5.0 - 1.5 = 3.5s max)
+  assert.equal(clampClipFadeEdit(withFadeIn, 'fadeOut', 4.5), 3.5);
+  assert.equal(clampClipFadeEdit(withFadeIn, 'fadeOut', -1), 0);
+
+  const withBothFades = applyClipFadeEdit(withFadeIn, 'fadeOut', 1.0);
+  assert.ok(Math.abs(computeClipVisualFadeOpacity(withBothFades, 4.5) - 0.5) < 1e-6);
+  assert.equal(computeClipVisualFadeOpacity(withBothFades, 5.0), 0);
+
+  // Audio clip updates audio.fadeIn/fadeOut cleanly
+  const audioClip = makeClip({
+    kind: 'audio',
+    trackId: 'track_a1',
+    duration: 4.0,
+    audio: { ...DEFAULT_AUDIO_CONFIG, fadeIn: 0.4, fadeOut: 0.6 },
+  });
+  assert.deepEqual(getClipFadeDurations(audioClip), { fadeIn: 0.4, fadeOut: 0.6 });
+  const audioEdited = applyClipFadeEdit(audioClip, 'fadeIn', 1.25);
+  assert.equal(audioEdited.audio.fadeIn, 1.25);
+
+  // Splitting preserves fadeIn on left half and fadeOut on right half
+  const splitRes = splitClipAtTime(withBothFades, withBothFades.startTime + 2.5);
+  assert.ok(splitRes);
+  const [leftHalf, rightHalf] = splitRes;
+  assert.equal(leftHalf.fadeIn, 1.5);
+  assert.equal(leftHalf.fadeOut, 0);
+  assert.equal(rightHalf.fadeIn, 0);
+  assert.equal(rightHalf.fadeOut, 1.0);
+});
+
+test('extractBeatMarkerTimes, findNearestBeatTime, computeGridAwareSnapResult, and alignClipsToBeatMarkers enforce Auto-Snap to Beat', () => {
+  const markers: TimelineMarker[] = [
+    { id: 'mk_intro', time: 0, label: 'Intro', color: '#22d3ee' },
+    { id: 'mk_beat_1', time: 1.6, label: 'Beat 2', color: '#f97316' },
+    { id: 'mk_beat_0', time: 0.8, label: 'Beat 1', color: '#f97316' },
+    { id: 'mk_drop', time: 5.5, label: 'Scene Cut', color: '#22d3ee' },
+    { id: 'mk_beat_2', time: 2.4, label: 'Beat 3', color: '#f97316' },
+  ];
+  const beatTimes = extractBeatMarkerTimes(markers);
+  assert.deepEqual(beatTimes, [0.8, 1.6, 2.4]);
+
+  // Forces alignment to nearest beat regardless of distance
+  assert.deepEqual(findNearestBeatTime(1.1, beatTimes), { time: 0.8, snappedTo: 0.8 });
+  assert.deepEqual(findNearestBeatTime(2.9, beatTimes), { time: 2.4, snappedTo: 2.4 });
+  assert.deepEqual(findNearestBeatTime(1.1, []), { time: 1.1, snappedTo: null });
+
+  const forcedSnap = computeGridAwareSnapResult({
+    candidateTime: 1.95,
+    clips: [],
+    playhead: 10,
+    thresholdSeconds: 0.05,
+    markerTimes: [0, 5.5],
+    snapEnabled: true,
+    gridSnapEnabled: true,
+    beatSnapEnabled: true,
+    beatMarkerTimes: beatTimes,
+    gridStepSec: 0.5,
+    fps: 30,
+  });
+  assert.equal(forcedSnap.snapKind, 'beat');
+  assert.equal(forcedSnap.time, 1.6);
+
+  const tracks: TimelineTrack[] = [
+    { id: 'track_v1', type: 'video', role: 'main', label: 'V1', muted: false, locked: false, hidden: false },
+    { id: 'track_v2', type: 'overlay', role: 'overlay', label: 'V2', muted: false, locked: true, hidden: false },
+    { id: 'track_a1', type: 'audio', role: 'music', label: 'A1', muted: false, locked: false, hidden: false },
+  ];
+  const clips: TimelineClip[] = [
+    makeClip({ id: 'c_origin', trackId: 'track_v1', startTime: 0 }),
+    makeClip({ id: 'c_title', trackId: 'track_v1', startTime: 1.28 }),
+    makeClip({ id: 'c_locked', trackId: 'track_v2', startTime: 1.3 }),
+    makeClip({ id: 'c_audio_src', kind: 'audio', trackId: 'track_a1', startTime: 0 }),
+  ];
+
+  const aligned = alignClipsToBeatMarkers({
+    clips,
+    tracks,
+    beatTimes,
+    excludeClipIds: ['c_audio_src'],
+    preserveOriginClips: true,
+  });
+  assert.equal(aligned.find((c) => c.id === 'c_origin')?.startTime, 0);
+  assert.equal(aligned.find((c) => c.id === 'c_title')?.startTime, 1.6);
+  assert.equal(aligned.find((c) => c.id === 'c_locked')?.startTime, 1.3);
+  assert.equal(aligned.find((c) => c.id === 'c_audio_src')?.startTime, 0);
+});
+
+test('waveform vertical zoom scales peak/silence visibility and canDeleteTrack protects last track', () => {
+  assert.equal(clampWaveformVerticalZoom(0.1), 0.5);
+  assert.equal(clampWaveformVerticalZoom(1.0), 1.0);
+  assert.equal(clampWaveformVerticalZoom(2.5), 2.5);
+  assert.equal(clampWaveformVerticalZoom(9.0), 4.0);
+
+  // Silence floor stays at minimum 4% regardless of zoom; quiet/mid peaks scale upward cleanly
+  assert.equal(computeWaveformBarHeightPct(0, 4.0), 4);
+  assert.equal(computeWaveformBarHeightPct(0.2, 1.0), 15);
+  assert.equal(computeWaveformBarHeightPct(0.2, 2.0), 30);
+  assert.equal(computeWaveformBarHeightPct(0.2, 4.0), 60);
+  assert.equal(computeWaveformBarHeightPct(0.95, 3.0), 96);
+
+  assert.equal(isWaveformPeakHot(0.3, 1.0), false);
+  assert.equal(isWaveformPeakHot(0.3, 3.0), true);
+
+  const twoTracks: TimelineTrack[] = [
+    { id: 't1', type: 'video', role: 'main', label: 'V1', muted: false, locked: false, hidden: false },
+    { id: 't2', type: 'audio', role: 'music', label: 'A1', muted: false, locked: false, hidden: false },
+  ];
+  assert.equal(canDeleteTrack(twoTracks), true);
+  assert.equal(canDeleteTrack([twoTracks[0]]), false);
+  assert.equal(canDeleteTrack([]), false);
+
+  const summaryWithClips = getTrackDeletionSummary(twoTracks[0], [
+    makeClip({ id: 'c1', trackId: 't1', name: 'Intro Shot', duration: 2.5 }),
+    makeClip({ id: 'c2', trackId: 't1', name: 'Main Scene', duration: 4.0 }),
+    makeClip({ id: 'c3', trackId: 't2', name: 'Score', duration: 6.0 }),
+  ]);
+  assert.equal(summaryWithClips.trackId, 't1');
+  assert.equal(summaryWithClips.clipCount, 2);
+  assert.deepEqual(summaryWithClips.clipNames, ['Intro Shot', 'Main Scene']);
+  assert.equal(summaryWithClips.totalClipDurationSec, 6.5);
+
+  const emptySummary = getTrackDeletionSummary(twoTracks[1], []);
+  assert.equal(emptySummary.clipCount, 0);
+  assert.equal(emptySummary.totalClipDurationSec, 0);
+});
+
+test('computeTimelineWheelDelta and computeTimelinePanOffset convert wheel and drag pan over clips', () => {
+  // Without vertical track overflow, vertical wheel scrolls horizontally along clips
+  assert.deepEqual(
+    computeTimelineWheelDelta({ deltaX: 0, deltaY: 120, shiftKey: false, hasVerticalOverflow: false }),
+    { scrollLeftDelta: 120, scrollTopDelta: 0 }
+  );
+  // With vertical overflow, Shift+Wheel scrolls horizontally and regular wheel scrolls tracks
+  assert.deepEqual(
+    computeTimelineWheelDelta({ deltaX: 0, deltaY: 120, shiftKey: true, hasVerticalOverflow: true }),
+    { scrollLeftDelta: 120, scrollTopDelta: 0 }
+  );
+  assert.deepEqual(
+    computeTimelineWheelDelta({ deltaX: 0, deltaY: 120, shiftKey: false, hasVerticalOverflow: true }),
+    { scrollLeftDelta: 0, scrollTopDelta: 120 }
+  );
+  // Trackpad horizontal swipe scrolls horizontally
+  assert.deepEqual(
+    computeTimelineWheelDelta({ deltaX: 85, deltaY: 10, shiftKey: false, hasVerticalOverflow: true }),
+    { scrollLeftDelta: 85, scrollTopDelta: 0 }
+  );
+
+  // Dragging left (-80px) pans timeline forward (+80px) and floors at 0
+  assert.deepEqual(
+    computeTimelinePanOffset({
+      origScrollLeft: 100,
+      origScrollTop: 20,
+      startX: 200,
+      startY: 50,
+      currX: 120,
+      currY: 40,
+    }),
+    { scrollLeft: 180, scrollTop: 30 }
+  );
+  assert.deepEqual(
+    computeTimelinePanOffset({
+      origScrollLeft: 30,
+      origScrollTop: 5,
+      startX: 100,
+      startY: 10,
+      currX: 250,
+      currY: 50,
+    }),
+    { scrollLeft: 0, scrollTop: 0 }
+  );
+});
+
+
+

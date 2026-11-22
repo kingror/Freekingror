@@ -4,7 +4,9 @@ export type TrackRole = 'main' | 'overlay' | 'titles' | 'music' | 'voiceover' | 
 
 export type AspectRatio = '16:9' | '9:16' | '1:1' | '4:5' | '21:9';
 
-export type EasingType = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut';
+export type EasingType = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'bezier';
+
+export type BezierCurvePoints = [number, number, number, number];
 
 export type BlendMode = 'source-over' | 'screen' | 'multiply' | 'overlay' | 'lighten' | 'darken';
 
@@ -106,6 +108,7 @@ export interface Keyframe {
   id: string;
   time: number; // seconds relative to clip start
   easing: EasingType;
+  bezier?: BezierCurvePoints;
   x: number;
   y: number;
   scale: number;
@@ -117,6 +120,7 @@ export interface AudioKeyframe {
   id: string;
   time: number; // seconds relative to clip start
   easing: EasingType;
+  bezier?: BezierCurvePoints;
   volume: number; // 0 to 200 (%)
   pan: number; // -100 (Left) to +100 (Right)
 }
@@ -288,6 +292,8 @@ export interface TimelineClip {
   chromaKey: ChromaKeyConfig;
   neon?: NeonConfig;
   transitionIn: TransitionConfig;
+  fadeIn?: number; // seconds (visual + timeline fade-in duration)
+  fadeOut?: number; // seconds (visual + timeline fade-out duration)
   audio: AudioConfig;
   textConfig?: TextOverlayConfig;
   emojiConfig?: EmojiOverlayConfig;

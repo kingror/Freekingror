@@ -31,6 +31,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  BezierCurvePoints,
   BlendMode,
   ClipMaskShape,
   EasingType,
@@ -70,11 +71,14 @@ import {
 } from '../engine/transitionsLibrary';
 import { LUFS_PRESETS } from '../engine/audioNormalizer';
 import {
+  BEZIER_EASING_PRESETS,
   DEFAULT_COLOR_GRADE,
   DEFAULT_TRANSFORM,
   DEFAULT_VFX,
+  applyClipFadeEdit,
   formatShortTime,
   getPipPresetPatch,
+  getPresetBezierPoints,
   type PipPresetId,
 } from '../engine/timelineMath';
 import {
@@ -100,6 +104,7 @@ import {
 } from '../engine/voiceoverMeter';
 import { shouldGenerateProxy } from '../engine/proxyGenerator';
 import { TransitionLiveThumb } from './TransitionLiveThumb';
+import { BezierGraphEditor } from './BezierGraphEditor';
 
 interface MediaVaultPanelProps {
   activeTab: LeftVaultTab | null;
@@ -133,7 +138,12 @@ interface MediaVaultPanelProps {
   onNormalizeAllAudio: (targetLufs: number) => void;
   onUpdateClip: (clipId: string, updater: (prev: TimelineClip) => TimelineClip) => void;
   onAdjustDuration: (clipId: string, newDuration: number) => void;
-  onAddKeyframe: (clipId: string, easing: EasingType) => void;
+  onAddKeyframe: (clipId: string, easing: EasingType, bezier?: BezierCurvePoints) => void;
+  onUpdateKeyframe?: (
+    clipId: string,
+    keyframeId: string,
+    patch: { easing?: EasingType; bezier?: BezierCurvePoints }
+  ) => void;
   onRemoveKeyframe: (clipId: string, keyframeId: string) => void;
   onAddAudioKeyframe: (clipId: string) => void;
   onRemoveAudioKeyframe: (clipId: string, keyframeId: string) => void;
@@ -320,6 +330,7 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
   onUpdateClip,
   onAdjustDuration,
   onAddKeyframe,
+  onUpdateKeyframe,
   onRemoveKeyframe,
   onAddAudioKeyframe,
   onRemoveAudioKeyframe,
@@ -352,6 +363,10 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
   const [emojiStyle, setEmojiStyle] = useState<EmojiStyleType>('sticker');
   const [emojiAnim, setEmojiAnim] = useState<EmojiAnimationType>('bounce');
   const [keyframeEasing, setKeyframeEasing] = useState<EasingType>('easeInOut');
+  const [keyframeBezier, setKeyframeBezier] = useState<BezierCurvePoints>([
+    ...BEZIER_EASING_PRESETS.easeInOut,
+  ]);
+  const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null);
   const [targetLufs, setTargetLufs] = useState<number>(-14);
   const [preventClipping, setPreventClipping] = useState<boolean>(true);
   const [transLoopPhase, setTransLoopPhase] = useState<number>(0.45);
@@ -2608,28 +2623,22 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
                     label="Fade In"
                     value={selectedClip.audio.fadeIn}
                     min={0}
-                    max={4}
+                    max={Math.max(0.5, Number(selectedClip.duration.toFixed(1)))}
                     step={0.1}
                     unit="s"
                     onChange={(v) =>
-                      onUpdateClip(selectedClip.id, (p) => ({
-                        ...p,
-                        audio: { ...p.audio, fadeIn: v },
-                      }))
+                      onUpdateClip(selectedClip.id, (p) => applyClipFadeEdit(p, 'fadeIn', v))
                     }
                   />
                   <GlassSlider
                     label="Fade Out"
                     value={selectedClip.audio.fadeOut}
                     min={0}
-                    max={4}
+                    max={Math.max(0.5, Number(selectedClip.duration.toFixed(1)))}
                     step={0.1}
                     unit="s"
                     onChange={(v) =>
-                      onUpdateClip(selectedClip.id, (p) => ({
-                        ...p,
-                        audio: { ...p.audio, fadeOut: v },
-                      }))
+                      onUpdateClip(selectedClip.id, (p) => applyClipFadeEdit(p, 'fadeOut', v))
                     }
                   />
                 </div>
@@ -3175,51 +3184,130 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
                 </button>
               </div>
 
-              {/* Keyframes */}
-              <div className="rounded-xl border border-white/10 bg-white/[0.04] p-2.5 space-y-2">
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-[11px] font-semibold text-zinc-200">
-                    Keyframes ({selectedClip.keyframes.length})
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <select
-                      value={keyframeEasing}
-                      onChange={(e) => setKeyframeEasing(e.target.value as EasingType)}
-                      aria-label="Keyframe Easing"
-                      className="rounded border border-white/10 bg-black/40 px-1.5 py-0.5 text-[10px] text-zinc-200"
-                    >
-                      <option value="linear" className="bg-[#0E131E]">Linear</option>
-                      <option value="easeIn" className="bg-[#0E131E]">Ease In</option>
-                      <option value="easeOut" className="bg-[#0E131E]">Ease Out</option>
-                      <option value="easeInOut" className="bg-[#0E131E]">In-Out</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => onAddKeyframe(selectedClip.id, keyframeEasing)}
-                      className="px-2 py-1 rounded bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 text-[10px] font-semibold flex items-center gap-1"
-                    >
-                      <Diamond className="w-2.5 h-2.5" /> Add @ {formatShortTime(localTime)}
-                    </button>
+              {/* Keyframes & Bezier Graph Editor */}
+              {(() => {
+                const sortedKfs = [...selectedClip.keyframes].sort((a, b) => a.time - b.time);
+                const activeKf =
+                  sortedKfs.find((k) => k.id === selectedKeyframeId) ??
+                  sortedKfs[sortedKfs.length - 1] ??
+                  null;
+                const activeCurve: BezierCurvePoints = activeKf
+                  ? activeKf.bezier ?? getPresetBezierPoints(activeKf.easing)
+                  : keyframeBezier;
+
+                return (
+                  <div className="rounded-xl border border-white/10 bg-white/[0.04] p-2.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-semibold text-zinc-200">
+                        Keyframes ({selectedClip.keyframes.length})
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <select
+                          value={activeKf ? activeKf.easing : keyframeEasing}
+                          onChange={(e) => {
+                            const nextEasing = e.target.value as EasingType;
+                            setKeyframeEasing(nextEasing);
+                            if (nextEasing !== 'bezier') {
+                              const pts = getPresetBezierPoints(nextEasing);
+                              setKeyframeBezier(pts);
+                              if (activeKf && onUpdateKeyframe) {
+                                onUpdateKeyframe(selectedClip.id, activeKf.id, {
+                                  easing: nextEasing,
+                                  bezier: pts,
+                                });
+                              }
+                            } else if (activeKf && onUpdateKeyframe) {
+                              onUpdateKeyframe(selectedClip.id, activeKf.id, {
+                                easing: 'bezier',
+                                bezier: activeCurve,
+                              });
+                            }
+                          }}
+                          aria-label="Keyframe Easing"
+                          className="rounded border border-white/10 bg-black/40 px-1.5 py-0.5 text-[10px] text-zinc-200"
+                        >
+                          <option value="linear" className="bg-[#0E131E]">Linear</option>
+                          <option value="easeIn" className="bg-[#0E131E]">Ease In</option>
+                          <option value="easeOut" className="bg-[#0E131E]">Ease Out</option>
+                          <option value="easeInOut" className="bg-[#0E131E]">In-Out</option>
+                          <option value="bezier" className="bg-[#0E131E]">Custom Bezier</option>
+                        </select>
+                        <button
+                          type="button"
+                          data-testid="add-keyframe-btn"
+                          onClick={() =>
+                            onAddKeyframe(
+                              selectedClip.id,
+                              keyframeEasing,
+                              keyframeEasing === 'bezier' ? keyframeBezier : undefined
+                            )
+                          }
+                          className="px-2 py-1 rounded bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 text-[10px] font-semibold flex items-center gap-1"
+                        >
+                          <Diamond className="w-2.5 h-2.5" /> Add @ {formatShortTime(localTime)}
+                        </button>
+                      </div>
+                    </div>
+
+                    <BezierGraphEditor
+                      value={activeCurve}
+                      activeLabel={
+                        activeKf
+                          ? `KF @ ${formatShortTime(activeKf.time)}`
+                          : 'Next Keyframe Curve'
+                      }
+                      onChange={(nextPts) => {
+                        setKeyframeEasing('bezier');
+                        setKeyframeBezier(nextPts);
+                        if (activeKf && onUpdateKeyframe) {
+                          onUpdateKeyframe(selectedClip.id, activeKf.id, {
+                            easing: 'bezier',
+                            bezier: nextPts,
+                          });
+                        }
+                      }}
+                    />
+
+                    {sortedKfs.map((kf) => {
+                      const isActiveKf = activeKf?.id === kf.id;
+                      return (
+                        <div
+                          key={kf.id}
+                          className={`flex items-center justify-between text-[10px] px-2 py-1 rounded border transition-colors ${
+                            isActiveKf
+                              ? 'border-amber-400/50 bg-amber-500/15'
+                              : 'border-transparent bg-black/30 hover:bg-black/45'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedKeyframeId(kf.id);
+                              setKeyframeEasing(kf.easing);
+                              setKeyframeBezier(
+                                kf.bezier ?? getPresetBezierPoints(kf.easing)
+                              );
+                            }}
+                            className="font-mono-tabular text-zinc-200 text-left flex-1 truncate"
+                          >
+                            ◆ {formatShortTime(kf.time)} · {Math.round(kf.scale * 100)}% ·{' '}
+                            {kf.easing === 'bezier' && kf.bezier
+                              ? `bezier(${kf.bezier.map((v) => v.toFixed(2)).join(',')})`
+                              : kf.easing}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveKeyframe(selectedClip.id, kf.id)}
+                            className="text-rose-400 ml-2 shrink-0 hover:text-rose-300"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-                </div>
-                {selectedClip.keyframes.map((kf) => (
-                  <div
-                    key={kf.id}
-                    className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-black/30"
-                  >
-                    <span className="font-mono-tabular text-zinc-200">
-                      ◆ {formatShortTime(kf.time)} · {Math.round(kf.scale * 100)}% · {kf.easing}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveKeyframe(selectedClip.id, kf.id)}
-                      className="text-rose-400"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
-              </div>
+                );
+              })()}
             </div>
           )
         )}

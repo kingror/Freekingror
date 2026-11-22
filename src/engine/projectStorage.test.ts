@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  captureCanvasThumbnailDataUrl,
   computeProjectProgress,
+  computeThumbnailDimensions,
   createNewBlankProjectRecord,
   createSeedDemoProject,
   deleteSavedProject,
@@ -51,3 +53,11 @@ test('formatProjectDateTime returns readable date and time string', () => {
   assert.ok(label.includes('·'));
   assert.ok(label.length > 8);
 });
+
+test('computeThumbnailDimensions preserves aspect ratio within maxWidth and captureCanvasThumbnailDataUrl handles null safely', () => {
+  assert.deepEqual(computeThumbnailDimensions(960, 540, 320), { width: 320, height: 180 });
+  assert.deepEqual(computeThumbnailDimensions(540, 960, 320), { width: 320, height: 569 });
+  assert.deepEqual(computeThumbnailDimensions(240, 240, 320), { width: 240, height: 240 });
+  assert.equal(captureCanvasThumbnailDataUrl(null), undefined);
+});
+

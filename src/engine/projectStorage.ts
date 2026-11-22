@@ -224,3 +224,47 @@ export function deleteSavedProject(
   const next = existing.filter((p) => p.id !== projectId);
   return saveAllProjects(next);
 }
+
+export function computeThumbnailDimensions(
+  sourceWidth: number,
+  sourceHeight: number,
+  maxWidth = 320
+): { width: number; height: number } {
+  const sw = Math.max(1, Math.round(Number.isFinite(sourceWidth) ? sourceWidth : 16));
+  const sh = Math.max(1, Math.round(Number.isFinite(sourceHeight) ? sourceHeight : 9));
+  const limit = Math.max(64, Math.round(maxWidth));
+  if (sw <= limit) {
+    return { width: sw, height: sh };
+  }
+  const scale = limit / sw;
+  return {
+    width: limit,
+    height: Math.max(1, Math.round(sh * scale)),
+  };
+}
+
+export function captureCanvasThumbnailDataUrl(
+  sourceCanvas: HTMLCanvasElement | null | undefined,
+  maxWidth = 320,
+  quality = 0.74
+): string | undefined {
+  if (!sourceCanvas || typeof document === 'undefined') return undefined;
+  const sw = sourceCanvas.width;
+  const sh = sourceCanvas.height;
+  if (!sw || !sh) return undefined;
+
+  try {
+    const { width, height } = computeThumbnailDimensions(sw, sh, maxWidth);
+    const thumbCanvas = document.createElement('canvas');
+    thumbCanvas.width = width;
+    thumbCanvas.height = height;
+    const ctx = thumbCanvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.drawImage(sourceCanvas, 0, 0, width, height);
+    const dataUrl = thumbCanvas.toDataURL('image/jpeg', quality);
+    return dataUrl.startsWith('data:image/') ? dataUrl : undefined;
+  } catch {
+    return undefined;
+  }
+}
+

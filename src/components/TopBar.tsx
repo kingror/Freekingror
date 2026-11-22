@@ -4,6 +4,7 @@ import {
   Check,
   FileVideo,
   HardDrive,
+  Keyboard,
   Redo2,
   Share,
   Undo2,
@@ -23,6 +24,7 @@ interface TopBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onOpenFormats: () => void;
+  onOpenShortcuts?: () => void;
   onOpenExport: () => void;
   onBackToHome?: () => void;
   autoSaveState?: AutoSaveStatus;
@@ -41,6 +43,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onUndo,
   onRedo,
   onOpenFormats,
+  onOpenShortcuts,
   onOpenExport,
   onBackToHome,
   autoSaveState = 'saved',
@@ -59,7 +62,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header className="h-[54px] shrink-0 border-b border-white/10 bg-[#0D0F14] px-2 sm:px-3 lg:px-5 flex items-center justify-between gap-1.5 sm:gap-2 overflow-hidden">
       {/* Zone 1: Back to Home + Cool Animated RORN mark + editable project name + internal storage auto-save icon */}
-      <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0 overflow-hidden">
         {onBackToHome && (
           <button
             type="button"
@@ -72,8 +75,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          <RornLogo size={24} animated />
-          <span className="text-xs sm:text-base lg:text-lg font-bold tracking-[0.08em] sm:tracking-[0.14em] whitespace-nowrap rorn-wordmark-cool">
+          <RornLogo size={24} />
+          <span className="hidden sm:inline text-base lg:text-lg font-bold tracking-[0.14em] whitespace-nowrap rorn-wordmark-cool">
             RORN
           </span>
         </div>
@@ -164,11 +167,26 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           onClick={onOpenFormats}
+          aria-label="Supported Video and Audio Formats"
           className="hidden md:flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#151821] px-3 h-9 text-xs font-medium text-zinc-200 hover:bg-[#1E2330] transition-colors whitespace-nowrap shrink-0"
         >
           <FileVideo className="w-3.5 h-3.5 text-sky-400" />
           <span>Formats</span>
         </button>
+
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            data-testid="topbar-shortcuts-btn"
+            onClick={onOpenShortcuts}
+            aria-label="Keyboard Shortcuts (?)"
+            title="Keyboard Shortcuts (?)"
+            className="h-8 w-8 sm:h-9 sm:w-9 lg:w-auto lg:px-2.5 flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#151821] text-xs font-medium text-zinc-200 hover:bg-[#1E2330] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Keyboard className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span className="hidden lg:inline">Shortcuts</span>
+          </button>
+        )}
 
         {/* Zone 3: Primary Action CTA */}
         <button
