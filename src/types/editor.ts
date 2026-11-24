@@ -267,6 +267,26 @@ export interface NeonConfig {
   pulseSpeed: number; // 0 to 5 Hz (0 = steady)
 }
 
+export type BlurType =
+  | 'gaussian'
+  | 'mosaic'
+  | 'box'
+  | 'radial'
+  | 'motion'
+  | 'frosted';
+
+export interface BlurRegionConfig {
+  enabled: boolean;
+  shape: 'rect' | 'ellipse';
+  blurType?: BlurType; // optical blur kernel style (defaults to 'gaussian')
+  x: number; // normalized 0..1 center X on frame
+  y: number; // normalized 0..1 center Y on frame
+  width: number; // normalized 0.06..1 width on frame
+  height: number; // normalized 0.06..1 height on frame
+  intensity: number; // 0..100 blur strength
+  feather: number; // 0..100 edge softness
+}
+
 export interface TimelineClip {
   id: string;
   assetId: string;
@@ -291,12 +311,22 @@ export interface TimelineClip {
   vfx: VfxConfig;
   chromaKey: ChromaKeyConfig;
   neon?: NeonConfig;
+  blurRegion?: BlurRegionConfig;
   transitionIn: TransitionConfig;
   fadeIn?: number; // seconds (visual + timeline fade-in duration)
   fadeOut?: number; // seconds (visual + timeline fade-out duration)
   audio: AudioConfig;
   textConfig?: TextOverlayConfig;
   emojiConfig?: EmojiOverlayConfig;
+}
+
+export interface ClipGroup {
+  id: string;
+  name: string;
+  clipIds: string[];
+  transform: ClipTransform;
+  keyframes: Keyframe[];
+  color?: string;
 }
 
 export interface SavedGalleryItem {
@@ -322,6 +352,8 @@ export interface TimelineTrack {
   solo?: boolean;
   volume?: number; // 0 to 200 (%), default 100
   pan?: number; // -100 (Left) to +100 (Right), default 0
+  transform?: ClipTransform;
+  keyframes?: Keyframe[];
 }
 
 export interface TimelineMarker {
@@ -333,9 +365,11 @@ export interface TimelineMarker {
 
 export type ExportFormat = 'mp4' | 'webm' | 'mov' | 'gif' | 'wav';
 export type ExportResolution = '2160p' | '1080p' | '720p' | '480p';
+export type VideoCodec = 'auto' | 'h264' | 'hevc' | 'vp9';
 
 export interface ExportSettings {
   format: ExportFormat;
+  codec?: VideoCodec;
   resolution: ExportResolution;
   fps: 24 | 30 | 60;
   bitrateMbps: number;

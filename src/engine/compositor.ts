@@ -1,4 +1,11 @@
-import type { MediaAsset, TimelineClip, TimelineTrack, TransitionType } from '../types/editor';
+import type {
+  BlurRegionConfig,
+  ClipGroup,
+  MediaAsset,
+  TimelineClip,
+  TimelineTrack,
+  TransitionType,
+} from '../types/editor';
 import {
   applyPixelGradeAndChroma,
   applySharpnessPass,
@@ -10,7 +17,9 @@ import {
 import {
   DEFAULT_VFX,
   clamp,
+  clampBlurRegion,
   computeClipVisualFadeOpacity,
+  evaluateClipEffectiveTransform,
   evaluateKeyframes,
   getEffectiveSpeedAtTime,
 } from './timelineMath';
@@ -22,14 +31,25 @@ import {
   evaluateMotionPresetTransform,
 } from './motionPresets';
 import { resolveRenderableAssetSrc } from './proxyGenerator';
+import type { PreloadFrameTarget } from './framePreloader';
+import {
+  computeBlurMaskGeometry,
+  computeMosaicCellSize,
+  computeMotionBlurTaps,
+  computeRadialBlurTaps,
+  resolveBlurType,
+} from './blurEngine';
 
 export class MediaElementCache {
   private images = new Map<string, HTMLImageElement>();
+  private decodedImageSrcs = new Set<string>();
   private videos = new Map<string, HTMLVideoElement>();
   private failedVideos = new Set<string>();
   private offscreenCanvas: HTMLCanvasElement | null = null;
   private vfxCanvas: HTMLCanvasElement | null = null;
   private featherCanvas: HTMLCanvasElement | null = null;
+  private blurCanvas: HTMLCanvasElement | null = null;
+  private blurMaskCanvas: HTMLCanvasElement | null = null;
 
   preloadImage(src: string, img: HTMLImageElement): void {
     if (img.complete && img.naturalWidth > 0) {
@@ -120,6 +140,56 @@ export class MediaElementCache {
     }
   }
 
+  /**
+   * Decodes and pre-positions upcoming visual media ahead of time so multi-track
+   * cut transitions, overlays, and PiP layers render smoothly without stutter.
+   */
+  prewarmUpcomingMedia(targets: PreloadFrameTarget[], onReady?: () => void): number {
+    let prewarmed = 0;
+    for (const target of targets) {
+      if (target.mediaKind === 'image') {
+        const img = this.getImage(target.src, onReady);
+        if (img && !this.decodedImageSrcs.has(target.src)) {
+          this.decodedImageSrcs.add(target.src);
+          if (typeof img.decode === 'function') {
+            img.decode().catch(() => {});
+          }
+        } else if (!this.decodedImageSrcs.has(target.src)) {
+          const cached = this.images.get(target.src);
+          if (cached && typeof cached.decode === 'function') {
+            cached
+              .decode()
+              .then(() => {
+                this.decodedImageSrcs.add(target.src);
+              })
+              .catch(() => {});
+          }
+        }
+        prewarmed += 1;
+      } else if (target.mediaKind === 'video') {
+        this.getVideo(target.src, onReady);
+        const vid = this.videos.get(target.src);
+        if (vid && target.priority === 1 && vid.readyState >= 1 && vid.paused && !vid.seeking) {
+          const duration = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 60;
+          const desired = clamp(target.targetSourceTime, 0, Math.max(0, duration - 0.04));
+          if (Math.abs(vid.currentTime - desired) > 0.08) {
+            try {
+              vid.currentTime = desired;
+            } catch {
+              // Ignore seek before metadata settles
+            }
+          }
+        }
+        prewarmed += 1;
+      }
+    }
+    return prewarmed;
+  }
+
+  getActiveVideoElements(): HTMLVideoElement[] {
+    return Array.from(this.videos.values()).filter((v) => v.readyState >= 2);
+  }
+
   getOffscreenCanvas(width: number, height: number): HTMLCanvasElement {
     if (!this.offscreenCanvas) {
       this.offscreenCanvas = document.createElement('canvas');
@@ -145,6 +215,108 @@ export class MediaElementCache {
     if (this.featherCanvas.width !== width) this.featherCanvas.width = width;
     if (this.featherCanvas.height !== height) this.featherCanvas.height = height;
     return this.featherCanvas;
+  }
+
+  getBlurCanvas(width: number, height: number): HTMLCanvasElement {
+    if (!this.blurCanvas) {
+      this.blurCanvas = document.createElement('canvas');
+    }
+    if (this.blurCanvas.width !== width) this.blurCanvas.width = width;
+    if (this.blurCanvas.height !== height) this.blurCanvas.height = height;
+    return this.blurCanvas;
+  }
+
+  getBlurMaskCanvas(width: number, height: number): HTMLCanvasElement {
+    if (!this.blurMaskCanvas) {
+      this.blurMaskCanvas = document.createElement('canvas');
+    }
+    if (this.blurMaskCanvas.width !== width) this.blurMaskCanvas.width = width;
+    if (this.blurMaskCanvas.height !== height) this.blurMaskCanvas.height = height;
+    return this.blurMaskCanvas;
+  }
+
+  getCacheStats(): {
+    imageCount: number;
+    videoCount: number;
+    failedVideoCount: number;
+    offscreenCanvasCount: number;
+  } {
+    let offscreenCanvasCount = 0;
+    if (this.offscreenCanvas) offscreenCanvasCount += 1;
+    if (this.vfxCanvas) offscreenCanvasCount += 1;
+    if (this.featherCanvas) offscreenCanvasCount += 1;
+    if (this.blurCanvas) offscreenCanvasCount += 1;
+    if (this.blurMaskCanvas) offscreenCanvasCount += 1;
+    return {
+      imageCount: this.images.size,
+      videoCount: this.videos.size,
+      failedVideoCount: this.failedVideos.size,
+      offscreenCanvasCount,
+    };
+  }
+
+  clearCache(additionalBlobUrls: string[] = []): {
+    clearedImages: number;
+    clearedVideos: number;
+    revokedUrls: number;
+  } {
+    const clearedImages = this.images.size;
+    const clearedVideos = this.videos.size;
+
+    for (const vid of this.videos.values()) {
+      try {
+        if (!vid.paused) vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+      } catch {
+        // Ignore teardown issues on detached video elements
+      }
+    }
+    for (const img of this.images.values()) {
+      try {
+        img.src = '';
+      } catch {
+        // Ignore image teardown issues
+      }
+    }
+
+    this.images.clear();
+    this.decodedImageSrcs.clear();
+    this.videos.clear();
+    this.failedVideos.clear();
+
+    const releaseCanvas = (canvas: HTMLCanvasElement | null) => {
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+    releaseCanvas(this.offscreenCanvas);
+    releaseCanvas(this.vfxCanvas);
+    releaseCanvas(this.featherCanvas);
+    releaseCanvas(this.blurCanvas);
+    releaseCanvas(this.blurMaskCanvas);
+    this.offscreenCanvas = null;
+    this.vfxCanvas = null;
+    this.featherCanvas = null;
+    this.blurCanvas = null;
+    this.blurMaskCanvas = null;
+
+    let revokedUrls = 0;
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      for (const blobUrl of additionalBlobUrls) {
+        if (blobUrl && blobUrl.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(blobUrl);
+            revokedUrls += 1;
+          } catch {
+            // Ignore revoke failures
+          }
+        }
+      }
+    }
+
+    return { clearedImages, clearedVideos, revokedUrls };
   }
 }
 
@@ -245,6 +417,7 @@ export interface RenderFrameOptions {
   playhead: number;
   clips: TimelineClip[];
   tracks: TimelineTrack[];
+  groups?: ClipGroup[];
   assets: MediaAsset[];
   cache: MediaElementCache;
   isPlaying: boolean;
@@ -258,6 +431,156 @@ export interface RenderFrameOptions {
   animateEffects?: boolean;
   preferProxy?: boolean;
   onAssetLoad?: () => void;
+}
+
+function applyBlurRegionPass(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  region: BlurRegionConfig,
+  cache: MediaElementCache
+): void {
+  if (!region.enabled || region.intensity <= 0.5) return;
+  const safe = clampBlurRegion(region);
+  const blurType = resolveBlurType(safe.blurType);
+  const geom = computeBlurMaskGeometry(safe, width, height);
+
+  const blurCanvas = cache.getBlurCanvas(width, height);
+  const bCtx = blurCanvas.getContext('2d');
+  const effectCanvas = cache.getFeatherCanvas(width, height);
+  const eCtx = effectCanvas.getContext('2d');
+  const maskCanvas = cache.getBlurMaskCanvas(width, height);
+  const mCtx = maskCanvas.getContext('2d');
+  if (!bCtx || !eCtx || !mCtx) return;
+
+  // 1. Snapshot current composite frame cleanly
+  bCtx.clearRect(0, 0, width, height);
+  bCtx.drawImage(ctx.canvas, 0, 0, width, height);
+
+  // 2. Render chosen blur kernel onto effectCanvas
+  eCtx.save();
+  eCtx.globalCompositeOperation = 'source-over';
+  eCtx.globalAlpha = 1;
+  eCtx.filter = 'none';
+  eCtx.clearRect(0, 0, width, height);
+
+  if (blurType === 'mosaic') {
+    const cellSize = computeMosaicCellSize(safe.intensity, width, height);
+    const gridW = Math.max(4, Math.round(width / cellSize));
+    const gridH = Math.max(4, Math.round(height / cellSize));
+    const gridCanvas = cache.getOffscreenCanvas(gridW, gridH);
+    const gCtx = gridCanvas.getContext('2d');
+    if (gCtx) {
+      gCtx.clearRect(0, 0, gridW, gridH);
+      gCtx.imageSmoothingEnabled = true;
+      gCtx.drawImage(blurCanvas, 0, 0, gridW, gridH);
+      eCtx.imageSmoothingEnabled = false;
+      eCtx.drawImage(gridCanvas, 0, 0, width, height);
+      eCtx.imageSmoothingEnabled = true;
+    } else {
+      eCtx.drawImage(blurCanvas, 0, 0, width, height);
+    }
+  } else if (blurType === 'box') {
+    const boxRadius = Math.max(1, geom.blurPx * 0.48);
+    const offset = Math.max(1.5, geom.blurPx * 0.34);
+    eCtx.filter = `blur(${boxRadius.toFixed(1)}px)`;
+    eCtx.globalAlpha = 0.28;
+    eCtx.drawImage(blurCanvas, 0, 0, width, height);
+    eCtx.globalAlpha = 0.18;
+    eCtx.drawImage(blurCanvas, -offset, 0, width, height);
+    eCtx.drawImage(blurCanvas, offset, 0, width, height);
+    eCtx.drawImage(blurCanvas, 0, -offset, width, height);
+    eCtx.drawImage(blurCanvas, 0, offset, width, height);
+    eCtx.globalAlpha = 1;
+    eCtx.filter = 'none';
+  } else if (blurType === 'radial') {
+    const taps = computeRadialBlurTaps(safe.intensity);
+    eCtx.filter = `blur(${Math.max(1, geom.blurPx * 0.25).toFixed(1)}px)`;
+    for (const tap of taps) {
+      eCtx.save();
+      eCtx.globalAlpha = tap.alpha;
+      eCtx.translate(geom.rx, geom.ry);
+      eCtx.scale(tap.scale, tap.scale);
+      eCtx.translate(-geom.rx, -geom.ry);
+      eCtx.drawImage(blurCanvas, 0, 0, width, height);
+      eCtx.restore();
+    }
+    eCtx.globalAlpha = 1;
+    eCtx.filter = 'none';
+  } else if (blurType === 'motion') {
+    const taps = computeMotionBlurTaps(safe.intensity, width);
+    eCtx.filter = `blur(${Math.max(0.8, geom.blurPx * 0.18).toFixed(1)}px)`;
+    for (const tap of taps) {
+      eCtx.globalAlpha = tap.alpha;
+      eCtx.drawImage(blurCanvas, tap.dx, tap.dy, width, height);
+    }
+    eCtx.globalAlpha = 1;
+    eCtx.filter = 'none';
+  } else if (blurType === 'frosted') {
+    eCtx.filter = `blur(${Math.max(1.5, geom.blurPx * 0.85).toFixed(1)}px)`;
+    eCtx.drawImage(blurCanvas, 0, 0, width, height);
+    eCtx.filter = 'none';
+    const pad = geom.featherBlurPx + 12;
+    const frostGrad = eCtx.createLinearGradient(
+      geom.left,
+      geom.top,
+      geom.left + geom.rw,
+      geom.top + geom.rh
+    );
+    frostGrad.addColorStop(0, 'rgba(235, 245, 255, 0.22)');
+    frostGrad.addColorStop(0.5, 'rgba(210, 226, 248, 0.12)');
+    frostGrad.addColorStop(1, 'rgba(240, 248, 255, 0.2)');
+    eCtx.fillStyle = frostGrad;
+    eCtx.fillRect(geom.left - pad, geom.top - pad, geom.rw + pad * 2, geom.rh + pad * 2);
+  } else {
+    // 'gaussian' (default)
+    eCtx.filter = `blur(${geom.blurPx.toFixed(1)}px)`;
+    eCtx.drawImage(blurCanvas, 0, 0, width, height);
+    eCtx.filter = 'none';
+  }
+
+  // 3. Build soft feathered alpha mask on maskCanvas
+  mCtx.save();
+  mCtx.globalCompositeOperation = 'source-over';
+  mCtx.globalAlpha = 1;
+  mCtx.filter = 'none';
+  mCtx.clearRect(0, 0, width, height);
+
+  const inset = geom.featherBlurPx > 0.5 ? geom.coreInsetPx * 0.45 : 0;
+  const maskW = Math.max(4, geom.rw - inset * 2);
+  const maskH = Math.max(4, geom.rh - inset * 2);
+  const maskLeft = geom.rx - maskW * 0.5;
+  const maskTop = geom.ry - maskH * 0.5;
+
+  if (geom.featherBlurPx > 0.5) {
+    mCtx.filter = `blur(${geom.featherBlurPx.toFixed(1)}px)`;
+  }
+  mCtx.fillStyle = '#ffffff';
+  mCtx.beginPath();
+  if (safe.shape === 'ellipse') {
+    mCtx.ellipse(
+      geom.rx,
+      geom.ry,
+      Math.max(2, maskW * 0.5),
+      Math.max(2, maskH * 0.5),
+      0,
+      0,
+      Math.PI * 2
+    );
+  } else {
+    mCtx.roundRect(maskLeft, maskTop, maskW, maskH, Math.min(geom.cornerRadiusPx, maskW * 0.4, maskH * 0.4));
+  }
+  mCtx.fill();
+  mCtx.restore();
+
+  // 4. Feather-clip effectCanvas with destination-in alpha mask, then draw over frame
+  eCtx.globalCompositeOperation = 'destination-in';
+  eCtx.drawImage(maskCanvas, 0, 0, width, height);
+  eCtx.restore();
+
+  ctx.save();
+  ctx.drawImage(effectCanvas, 0, 0, width, height);
+  ctx.restore();
 }
 
 function drawCoverImage(
@@ -324,13 +647,16 @@ function drawTextOverlay(
   width: number,
   height: number,
   localTime: number,
+  playhead: number,
+  tracks: TimelineTrack[],
+  groups: ClipGroup[] | undefined,
   shouldAnimate: boolean,
   previewTransitionOverride?: { clipId: string; type: TransitionType; progress: number } | null
 ) {
   const cfg = clip.textConfig;
   if (!cfg) return;
 
-  const tf = evaluateKeyframes(clip, localTime);
+  const tf = evaluateClipEffectiveTransform(clip, localTime, playhead, tracks, groups);
   const mp = evaluateMotionPresetTransform(clip.motionPreset, localTime, clip.duration);
   const isPreviewingTrans = previewTransitionOverride?.clipId === clip.id;
   const activeTransType = isPreviewingTrans
@@ -560,13 +886,16 @@ function drawEmojiOverlay(
   width: number,
   height: number,
   localTime: number,
+  playhead: number,
+  tracks: TimelineTrack[],
+  groups: ClipGroup[] | undefined,
   shouldAnimate: boolean,
   previewTransitionOverride?: { clipId: string; type: TransitionType; progress: number } | null
 ) {
   const cfg = clip.emojiConfig;
   if (!cfg) return;
 
-  const tf = evaluateKeyframes(clip, localTime);
+  const tf = evaluateClipEffectiveTransform(clip, localTime, playhead, tracks, groups);
   const mp = evaluateMotionPresetTransform(clip.motionPreset, localTime, clip.duration);
   const scaleFactor = width / 1280;
   const isPreviewingTrans = previewTransitionOverride?.clipId === clip.id;
@@ -672,6 +1001,7 @@ export function renderCompositeFrame(options: RenderFrameOptions): HistogramData
     playhead,
     clips,
     tracks,
+    groups,
     assets,
     cache,
     isPlaying,
@@ -722,6 +1052,9 @@ export function renderCompositeFrame(options: RenderFrameOptions): HistogramData
         width,
         height,
         localTime,
+        playhead,
+        tracks,
+        groups,
         shouldAnimateEffects,
         previewTransitionOverride
       );
@@ -735,6 +1068,9 @@ export function renderCompositeFrame(options: RenderFrameOptions): HistogramData
         width,
         height,
         localTime,
+        playhead,
+        tracks,
+        groups,
         shouldAnimateEffects,
         previewTransitionOverride
       );
@@ -754,7 +1090,7 @@ export function renderCompositeFrame(options: RenderFrameOptions): HistogramData
       maxCinemaBars = vfx.cinemaBars;
     }
 
-    const tf = evaluateKeyframes(clip, localTime);
+    const tf = evaluateClipEffectiveTransform(clip, localTime, playhead, tracks, groups);
     const mp = evaluateMotionPresetTransform(clip.motionPreset, localTime, clip.duration);
     const activeTransType =
       previewTransitionOverride && previewTransitionOverride.clipId === clip.id
@@ -1181,8 +1517,12 @@ export function renderCompositeFrame(options: RenderFrameOptions): HistogramData
       ctx.fillRect(0, 0, width, height);
     }
 
+    if (clip.blurRegion?.enabled) {
+      applyBlurRegionPass(ctx, width, height, clip.blurRegion, cache);
+    }
+
     if (clip.neon?.enabled) {
-      const neonBox = getClipCanvasBox(clip, localTime, width, height);
+      const neonBox = getClipCanvasBox(clip, localTime, width, height, tracks, groups, playhead);
       renderNeonClipEffect(
         ctx,
         width,
@@ -1231,7 +1571,7 @@ export function renderCompositeFrame(options: RenderFrameOptions): HistogramData
       }
 
       const localT = clamp(playhead - sel.startTime, 0, sel.duration);
-      const box = getClipCanvasBox(sel, localT, width, height);
+      const box = getClipCanvasBox(sel, localT, width, height, tracks, groups, playhead);
 
       ctx.save();
       // Bounding rectangle

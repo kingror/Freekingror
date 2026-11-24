@@ -18,6 +18,8 @@ import {
 import type {
   AspectRatio,
   BezierCurvePoints,
+  ClipGroup,
+  ClipTransform,
   EasingType,
   EmojiAnimationType,
   EmojiStyleType,
@@ -97,15 +99,36 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
 import { HomeScreen } from './components/HomeScreen';
 import { AddMediaModal } from './components/AddMediaModal';
+import {
+  SettingsStorageModal,
+  type SettingsTab,
+} from './components/SettingsStorageModal';
 import { shouldSkipSplashFromSearch } from './engine/splashProgress';
 import {
+  AUTO_SAVE_INTERVAL_MS,
+  clearAutoSaveSnapshots,
   computeProjectProgress,
   createNewBlankProjectRecord,
   deleteSavedProject,
+  loadAutoSaveSnapshots,
   loadSavedProjects,
+  savePeriodicAutoSaveSnapshot,
   upsertSavedProject,
+  type AutoSaveSnapshotRecord,
   type SavedProjectRecord,
 } from './engine/projectStorage';
+import {
+  archiveProjectRecord,
+  deleteArchivedProject,
+  formatArchiveSavings,
+  loadArchivedProjects,
+  parseProjectZipBytes,
+  triggerArchiveZipDownload,
+  unarchiveProjectRecord,
+  upsertArchivedProject,
+  type ArchivedProjectRecord,
+} from './engine/projectArchive';
+import { createProjectFromTemplate } from './engine/projectTemplates';
 import {
   generateMediaProxyAsync,
   shouldGenerateProxy,
@@ -114,10 +137,18 @@ import {
   deleteSelectedClips,
   moveSelectedClipsGroup,
 } from './engine/timelineSelection';
+import {
+  AUTO_PERMISSION_STORAGE_KEY,
+  detectAndroidRuntime,
+  requestAutoMatchedPermissions,
+  shouldTriggerAutoPermissionPopup,
+} from './engine/permissionsManager';
+import { AutoPermissionPopup } from './components/AutoPermissionPopup';
 
 interface EditorSnapshot {
   clips: TimelineClip[];
   tracks: TimelineTrack[];
+  groups: ClipGroup[];
 }
 
 type AppScreenMode = 'splash' | 'home' | 'editor';
@@ -130,6 +161,9 @@ export default function App() {
   );
   const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>(() =>
     loadSavedProjects()
+  );
+  const [archivedProjects, setArchivedProjects] = useState<ArchivedProjectRecord[]>(() =>
+    loadArchivedProjects()
   );
   const [activeProjectId, setActiveProjectId] = useState<string>(
     () => savedProjects[0]?.id ?? 'proj_golden_horizon'
@@ -156,6 +190,9 @@ export default function App() {
   );
   const [clips, setClips] = useState<TimelineClip[]>(
     () => savedProjects[0]?.clips ?? createInitialClips()
+  );
+  const [groups, setGroups] = useState<ClipGroup[]>(
+    () => savedProjects[0]?.groups ?? []
   );
   const [selectedClipId, setSelectedClipId] = useState<string | null>(
     () => savedProjects[0]?.clips?.[0]?.id ?? 'clip_v1_alpine'
@@ -199,6 +236,13 @@ export default function App() {
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [transitionLibraryOpen, setTransitionLibraryOpen] = useState(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('storage');
+  const detectedAndroidRuntime = useMemo(() => detectAndroidRuntime(), []);
+  const [autoPermOpen, setAutoPermOpen] = useState(false);
+  const [autoSaveSnapshots, setAutoSaveSnapshots] = useState<AutoSaveSnapshotRecord[]>(() =>
+    loadAutoSaveSnapshots()
+  );
   const [audioMixerOpen, setAudioMixerOpen] = useState(false);
   const [masterVolumePct, setMasterVolumePct] = useState(100);
   const [masterMuted, setMasterMuted] = useState(false);
@@ -305,22 +349,28 @@ export default function App() {
   }, []);
 
   const commitMutation = useCallback(
-    (nextClips: TimelineClip[], nextTracks: TimelineTrack[] = tracks) => {
-      setHistoryPast((prev) => [...prev.slice(-29), { clips, tracks }]);
+    (
+      nextClips: TimelineClip[],
+      nextTracks: TimelineTrack[] = tracks,
+      nextGroups: ClipGroup[] = groups
+    ) => {
+      setHistoryPast((prev) => [...prev.slice(-29), { clips, tracks, groups }]);
       setHistoryFuture([]);
       setClips(nextClips);
       setTracks(nextTracks);
+      setGroups(nextGroups);
     },
-    [clips, tracks]
+    [clips, tracks, groups]
   );
 
   const handleUndo = useCallback(() => {
     if (historyPast.length === 0) return;
     const prev = historyPast[historyPast.length - 1];
-    setHistoryFuture((f) => [{ clips, tracks }, ...f]);
+    setHistoryFuture((f) => [{ clips, tracks, groups }, ...f]);
     setHistoryPast((p) => p.slice(0, -1));
     setClips(prev.clips);
     setTracks(prev.tracks);
+    setGroups(prev.groups);
     const validIds = new Set(prev.clips.map((c) => c.id));
     setSelectedClipIds((ids) => {
       const kept = ids.filter((id) => validIds.has(id));
@@ -330,15 +380,16 @@ export default function App() {
     setSelectedClipId((curr) =>
       curr && validIds.has(curr) ? curr : prev.clips[0]?.id ?? null
     );
-  }, [historyPast, clips, tracks]);
+  }, [historyPast, clips, tracks, groups]);
 
   const handleRedo = useCallback(() => {
     if (historyFuture.length === 0) return;
     const next = historyFuture[0];
-    setHistoryPast((p) => [...p, { clips, tracks }]);
+    setHistoryPast((p) => [...p, { clips, tracks, groups }]);
     setHistoryFuture((f) => f.slice(1));
     setClips(next.clips);
     setTracks(next.tracks);
+    setGroups(next.groups);
     const validIds = new Set(next.clips.map((c) => c.id));
     setSelectedClipIds((ids) => {
       const kept = ids.filter((id) => validIds.has(id));
@@ -348,7 +399,7 @@ export default function App() {
     setSelectedClipId((curr) =>
       curr && validIds.has(curr) ? curr : next.clips[0]?.id ?? null
     );
-  }, [historyFuture, clips, tracks]);
+  }, [historyFuture, clips, tracks, groups]);
 
   useEffect(() => {
     if (!isPlaying) {
@@ -1579,10 +1630,10 @@ export default function App() {
 
   const handleCommitTracksHistory = useCallback(
     (preDragTracks: TimelineTrack[]) => {
-      setHistoryPast((prev) => [...prev.slice(-29), { clips, tracks: preDragTracks }]);
+      setHistoryPast((prev) => [...prev.slice(-29), { clips, tracks: preDragTracks, groups }]);
       setHistoryFuture([]);
     },
-    [clips]
+    [clips, groups]
   );
 
   const handleResetMix = useCallback(() => {
@@ -1676,10 +1727,10 @@ export default function App() {
 
   const handleCommitClipHistory = useCallback(
     (preDragClips: TimelineClip[]) => {
-      setHistoryPast((prev) => [...prev.slice(-29), { clips: preDragClips, tracks }]);
+      setHistoryPast((prev) => [...prev.slice(-29), { clips: preDragClips, tracks, groups }]);
       setHistoryFuture([]);
     },
-    [tracks]
+    [tracks, groups]
   );
 
   const handlePickChromaColor = useCallback(
@@ -1696,6 +1747,142 @@ export default function App() {
       setEyedropperActive(false);
     },
     [selectedClipId]
+  );
+
+  // Nested Track & Clip Group Composition Keyframing Handlers
+  const handleCreateClipGroup = useCallback(
+    (name: string, clipIds: string[]) => {
+      const uniqueIds = Array.from(new Set(clipIds));
+      if (uniqueIds.length === 0) return;
+      const newGroup: ClipGroup = {
+        id: `grp_${Date.now().toString(36)}`,
+        name: name.trim() || `Group ${groups.length + 1}`,
+        clipIds: uniqueIds,
+        transform: { ...DEFAULT_TRANSFORM },
+        keyframes: [],
+      };
+      commitMutation(clips, tracks, [...groups, newGroup]);
+    },
+    [clips, tracks, groups, commitMutation]
+  );
+
+  const handleDeleteClipGroup = useCallback(
+    (groupId: string) => {
+      commitMutation(
+        clips,
+        tracks,
+        groups.filter((g) => g.id !== groupId)
+      );
+    },
+    [clips, tracks, groups, commitMutation]
+  );
+
+  const handleUpdateGroupTransform = useCallback(
+    (groupId: string, patch: Partial<ClipTransform>) => {
+      setGroups((prev) =>
+        prev.map((g) =>
+          g.id === groupId ? { ...g, transform: { ...g.transform, ...patch } } : g
+        )
+      );
+    },
+    []
+  );
+
+  const handleAddGroupKeyframe = useCallback(
+    (groupId: string, easing: EasingType) => {
+      const grp = groups.find((g) => g.id === groupId);
+      if (!grp) return;
+      const t = Number(Math.max(0, playhead).toFixed(3));
+      const newKf = {
+        id: `gkf_${Date.now().toString(36)}`,
+        time: t,
+        easing,
+        x: grp.transform.x,
+        y: grp.transform.y,
+        scale: grp.transform.scale,
+        rotation: grp.transform.rotation,
+        opacity: grp.transform.opacity,
+      };
+      const filtered = grp.keyframes.filter((k) => Math.abs(k.time - t) > 0.08);
+      const nextGroups = groups.map((g) =>
+        g.id === groupId
+          ? { ...g, keyframes: [...filtered, newKf].sort((a, b) => a.time - b.time) }
+          : g
+      );
+      commitMutation(clips, tracks, nextGroups);
+    },
+    [groups, clips, tracks, playhead, commitMutation]
+  );
+
+  const handleRemoveGroupKeyframe = useCallback(
+    (groupId: string, keyframeId: string) => {
+      const nextGroups = groups.map((g) =>
+        g.id === groupId
+          ? { ...g, keyframes: g.keyframes.filter((k) => k.id !== keyframeId) }
+          : g
+      );
+      commitMutation(clips, tracks, nextGroups);
+    },
+    [groups, clips, tracks, commitMutation]
+  );
+
+  const handleUpdateTrackTransform = useCallback(
+    (trackId: string, patch: Partial<ClipTransform>) => {
+      setTracks((prev) =>
+        prev.map((tr) =>
+          tr.id === trackId
+            ? {
+                ...tr,
+                transform: { ...(tr.transform ?? DEFAULT_TRANSFORM), ...patch },
+              }
+            : tr
+        )
+      );
+    },
+    []
+  );
+
+  const handleAddTrackKeyframe = useCallback(
+    (trackId: string, easing: EasingType) => {
+      const tr = tracks.find((t) => t.id === trackId);
+      if (!tr) return;
+      const baseTf = tr.transform ?? DEFAULT_TRANSFORM;
+      const t = Number(Math.max(0, playhead).toFixed(3));
+      const newKf = {
+        id: `tkf_${Date.now().toString(36)}`,
+        time: t,
+        easing,
+        x: baseTf.x,
+        y: baseTf.y,
+        scale: baseTf.scale,
+        rotation: baseTf.rotation,
+        opacity: baseTf.opacity,
+      };
+      const existing = tr.keyframes ?? [];
+      const filtered = existing.filter((k) => Math.abs(k.time - t) > 0.08);
+      const nextTracks = tracks.map((item) =>
+        item.id === trackId
+          ? { ...item, keyframes: [...filtered, newKf].sort((a, b) => a.time - b.time) }
+          : item
+      );
+      commitMutation(clips, nextTracks, groups);
+    },
+    [tracks, clips, groups, playhead, commitMutation]
+  );
+
+  const handleRemoveTrackKeyframe = useCallback(
+    (trackId: string, keyframeId: string) => {
+      const nextTracks = tracks.map((item) =>
+        item.id === trackId
+          ? {
+              ...item,
+              keyframes: (item.keyframes ?? []).filter((k) => k.id !== keyframeId),
+            }
+          : item
+      );
+      commitMutation(clips, nextTracks, groups);
+    },
+    [tracks, clips, groups, commitMutation]
   );
 
   const openMobileTool = (tab: LeftVaultTab) => {
@@ -1794,6 +1981,17 @@ export default function App() {
           prev.map((a) => (a.id === assetId ? { ...a, proxyStatus: 'queued' } : a))
         );
       }}
+      clips={clips}
+      groups={groups}
+      selectedClipIds={selectedClipIds}
+      onCreateClipGroup={handleCreateClipGroup}
+      onDeleteClipGroup={handleDeleteClipGroup}
+      onUpdateGroupTransform={handleUpdateGroupTransform}
+      onAddGroupKeyframe={handleAddGroupKeyframe}
+      onRemoveGroupKeyframe={handleRemoveGroupKeyframe}
+      onUpdateTrackTransform={handleUpdateTrackTransform}
+      onAddTrackKeyframe={handleAddTrackKeyframe}
+      onRemoveTrackKeyframe={handleRemoveTrackKeyframe}
     />
   );
 
@@ -1879,6 +2077,7 @@ export default function App() {
           aspectRatio,
           tracks,
           clips,
+          groups,
           markers,
           playhead,
           durationSec: Number(getProjectDuration(clips).toFixed(1)),
@@ -1904,6 +2103,7 @@ export default function App() {
       aspectRatio,
       tracks,
       clips,
+      groups,
       markers,
       playhead,
       exportedCount,
@@ -1946,6 +2146,7 @@ export default function App() {
     screenMode,
     clips,
     tracks,
+    groups,
     projectTitle,
     aspectRatio,
     markers,
@@ -1953,6 +2154,110 @@ export default function App() {
     persistCurrentProject,
     triggerAutoSavePulse,
   ]);
+
+  // 30-second periodic background auto-save snapshot mechanism
+  const writeSnapshotNow = useCallback(
+    (reason: 'periodic-30s' | 'manual') => {
+      const updated = savePeriodicAutoSaveSnapshot({
+        projectId: activeProjectId,
+        title: projectTitle.trim() || 'Untitled Project',
+        aspectRatio,
+        tracks,
+        clips,
+        groups,
+        markers,
+        playhead,
+        reason,
+      });
+      setAutoSaveSnapshots(updated);
+      persistCurrentProject();
+      triggerAutoSavePulse();
+    },
+    [
+      activeProjectId,
+      projectTitle,
+      aspectRatio,
+      tracks,
+      clips,
+      groups,
+      markers,
+      playhead,
+      persistCurrentProject,
+      triggerAutoSavePulse,
+    ]
+  );
+
+  const writeSnapshotNowRef = useRef(writeSnapshotNow);
+  writeSnapshotNowRef.current = writeSnapshotNow;
+
+  useEffect(() => {
+    if (screenMode !== 'editor') return;
+    const intervalId = window.setInterval(() => {
+      writeSnapshotNowRef.current('periodic-30s');
+    }, AUTO_SAVE_INTERVAL_MS);
+    return () => window.clearInterval(intervalId);
+  }, [screenMode]);
+
+  const handleRestoreSnapshot = useCallback(
+    (snap: AutoSaveSnapshotRecord) => {
+      setActiveProjectId(snap.projectId);
+      setProjectTitle(snap.title);
+      setAspectRatio(snap.aspectRatio);
+      setTracks(snap.tracks.length > 0 ? snap.tracks : INITIAL_TRACKS);
+      setClips(snap.clips);
+      setGroups(snap.groups ?? []);
+      setMarkers(snap.markers ?? []);
+      setPlayhead(snap.playhead ?? 0);
+      selectSingleClip(snap.clips[0]?.id ?? null);
+      setHistoryPast([]);
+      setHistoryFuture([]);
+      setIsPlaying(false);
+      setLastSavedAt(snap.savedAt);
+      setScreenMode('editor');
+    },
+    [selectSingleClip]
+  );
+
+  const handleClearTemporaryCache = useCallback(() => {
+    const proxyBytes = assets.reduce(
+      (sum, a) => sum + (a.proxySrc ? a.proxySizeBytes ?? 0 : 0),
+      0
+    );
+    const cacheClearRes = cacheRef.current
+      ? cacheRef.current.clearCache(proxyBlobUrlsRef.current)
+      : { clearedImages: 0, clearedVideos: 0, revokedUrls: 0 };
+
+    const uniqueProxyCount = Math.max(
+      cacheClearRes.revokedUrls,
+      assets.filter((a) => Boolean(a.proxySrc)).length
+    );
+
+    proxyBlobUrlsRef.current = [];
+    for (const a of assets) {
+      proxyStartedIdsRef.current.add(a.id);
+    }
+
+    setAssets((prev) =>
+      prev.map((a) => ({
+        ...a,
+        proxySrc: undefined,
+        proxyWidth: undefined,
+        proxyHeight: undefined,
+        proxySizeBytes: undefined,
+        proxyStatus: 'none',
+      }))
+    );
+
+    const estMediaBytes =
+      cacheClearRes.clearedImages * 1_600_000 + cacheClearRes.clearedVideos * 4_200_000;
+
+    return {
+      clearedImages: cacheClearRes.clearedImages,
+      clearedVideos: cacheClearRes.clearedVideos,
+      revokedProxies: uniqueProxyCount,
+      freedBytes: proxyBytes + estMediaBytes,
+    };
+  }, [assets]);
 
   const handleCreateNewProject = useCallback(() => {
     const fresh = createNewBlankProjectRecord(savedProjects);
@@ -1963,6 +2268,7 @@ export default function App() {
     setAspectRatio(fresh.aspectRatio);
     setTracks(fresh.tracks);
     setClips([]);
+    setGroups([]);
     setMarkers([]);
     setPlayhead(0);
     selectSingleClip(null);
@@ -1978,6 +2284,34 @@ export default function App() {
     setScreenMode('editor');
   }, [savedProjects, selectSingleClip]);
 
+  const handleCreateFromTemplate = useCallback(
+    (templateId: string, customTitle?: string) => {
+      const fresh = createProjectFromTemplate(templateId, savedProjects, Date.now(), customTitle);
+      setSavedProjects((prev) => upsertSavedProject(fresh, prev));
+      setActiveProjectId(fresh.id);
+      setProjectCreatedAt(fresh.createdAt);
+      setProjectTitle(fresh.title);
+      setAspectRatio(fresh.aspectRatio);
+      setTracks(fresh.tracks.length > 0 ? fresh.tracks : INITIAL_TRACKS);
+      setClips(fresh.clips);
+      setGroups(fresh.groups ?? []);
+      setMarkers(fresh.markers ?? []);
+      setPlayhead(fresh.playhead ?? 0);
+      selectSingleClip(fresh.clips[0]?.id ?? null);
+      setExportedCount(0);
+      setHistoryPast([]);
+      setHistoryFuture([]);
+      setIsPlaying(false);
+      setLeftTab(null);
+      setAudioMixerOpen(false);
+      setLastSavedAt(fresh.updatedAt);
+      setAutoSaveState('saved');
+      skipNextSavePulseRef.current = true;
+      setScreenMode('editor');
+    },
+    [savedProjects, selectSingleClip]
+  );
+
   const handleOpenProject = useCallback(
     (projectId: string) => {
       const target = savedProjects.find((p) => p.id === projectId);
@@ -1988,6 +2322,7 @@ export default function App() {
       setAspectRatio(target.aspectRatio);
       setTracks(target.tracks.length > 0 ? target.tracks : INITIAL_TRACKS);
       setClips(target.clips);
+      setGroups(target.groups ?? []);
       setMarkers(target.markers ?? []);
       setPlayhead(target.playhead ?? 0);
       selectSingleClip(target.clips[0]?.id ?? null);
@@ -2009,6 +2344,89 @@ export default function App() {
     setSavedProjects((prev) => deleteSavedProject(projectId, prev));
   }, []);
 
+  const handleArchiveProject = useCallback(
+    (projectId: string) => {
+      const target = savedProjects.find((p) => p.id === projectId);
+      if (!target) return null;
+      const archived = archiveProjectRecord(target);
+      setArchivedProjects((prev) => upsertArchivedProject(archived, prev));
+      setSavedProjects((prev) => deleteSavedProject(projectId, prev));
+      const savings = formatArchiveSavings(archived.originalBytes, archived.zipBytes);
+      return {
+        title: archived.title,
+        zipFilename: archived.zipFilename,
+        savingsLabel: savings.label,
+      };
+    },
+    [savedProjects]
+  );
+
+  const handleRestoreArchivedProject = useCallback(
+    (projectId: string) => {
+      const target = archivedProjects.find((a) => a.id === projectId);
+      if (!target) return null;
+      const restored = unarchiveProjectRecord(target);
+      setSavedProjects((prev) => upsertSavedProject(restored, prev));
+      setArchivedProjects((prev) => deleteArchivedProject(projectId, prev));
+      return { title: restored.title };
+    },
+    [archivedProjects]
+  );
+
+  const handleDownloadArchivedZip = useCallback(
+    (projectId: string) => {
+      const target = archivedProjects.find((a) => a.id === projectId);
+      if (!target) return null;
+      triggerArchiveZipDownload(target);
+      return { zipFilename: target.zipFilename };
+    },
+    [archivedProjects]
+  );
+
+  const handleDeleteArchivedProject = useCallback((projectId: string) => {
+    setArchivedProjects((prev) => deleteArchivedProject(projectId, prev));
+  }, []);
+
+  const handleImportArchivedZip = useCallback(async (file: File) => {
+    const buffer = await file.arrayBuffer();
+    const restoredProject = parseProjectZipBytes(new Uint8Array(buffer));
+    const archived = archiveProjectRecord(restoredProject);
+    setArchivedProjects((prev) => upsertArchivedProject(archived, prev));
+    return { title: restoredProject.title };
+  }, []);
+
+  useEffect(() => {
+    if (screenMode === 'splash') return;
+    if (
+      typeof window !== 'undefined' &&
+      shouldTriggerAutoPermissionPopup(
+        (key) => window.localStorage.getItem(key),
+        detectedAndroidRuntime
+      )
+    ) {
+      setAutoPermOpen(true);
+    }
+  }, [screenMode, detectedAndroidRuntime]);
+
+  const acknowledgeAutoPermissions = useCallback(
+    async (grant: boolean) => {
+      try {
+        if (grant) {
+          await requestAutoMatchedPermissions(detectedAndroidRuntime);
+        }
+        window.localStorage.setItem(
+          AUTO_PERMISSION_STORAGE_KEY,
+          String(detectedAndroidRuntime.apiLevel)
+        );
+      } catch {
+        // Ignore storage write errors in restricted WebViews
+      } finally {
+        setAutoPermOpen(false);
+      }
+    },
+    [detectedAndroidRuntime]
+  );
+
   const handleBackToHome = useCallback(() => {
     setIsPlaying(false);
     persistCurrentProject();
@@ -2020,14 +2438,53 @@ export default function App() {
       <>
         <HomeScreen
           projects={savedProjects}
+          archivedProjects={archivedProjects}
           onCreateNew={handleCreateNewProject}
+          onCreateFromTemplate={handleCreateFromTemplate}
           onOpenProject={handleOpenProject}
           onDeleteProject={handleDeleteProject}
+          onArchiveProject={handleArchiveProject}
+          onRestoreArchivedProject={handleRestoreArchivedProject}
+          onDownloadArchivedZip={handleDownloadArchivedZip}
+          onDeleteArchivedProject={handleDeleteArchivedProject}
+          onImportArchivedZip={handleImportArchivedZip}
           onOpenFormats={() => setFormatsModalOpen(true)}
+          onOpenSettings={() => {
+            setSettingsInitialTab('storage');
+            setSettingsModalOpen(true);
+          }}
         />
         <FormatsModal open={formatsModalOpen} onClose={() => setFormatsModalOpen(false)} />
+        <SettingsStorageModal
+          open={settingsModalOpen}
+          initialTab={settingsInitialTab}
+          onClose={() => setSettingsModalOpen(false)}
+          assets={assets}
+          mediaCacheStats={
+            cacheRef.current?.getCacheStats() ?? {
+              imageCount: 0,
+              videoCount: 0,
+              failedVideoCount: 0,
+            }
+          }
+          onClearTemporaryCache={handleClearTemporaryCache}
+          snapshots={autoSaveSnapshots}
+          lastSavedAt={lastSavedAt}
+          onSaveSnapshotNow={() => writeSnapshotNow('manual')}
+          onRestoreSnapshot={handleRestoreSnapshot}
+          onClearSnapshots={() => {
+            clearAutoSaveSnapshots();
+            setAutoSaveSnapshots([]);
+          }}
+        />
         <ButtonNameHint />
         <OfflineIndicator />
+        <AutoPermissionPopup
+          open={autoPermOpen && screenMode === 'home'}
+          runtime={detectedAndroidRuntime}
+          onAllow={() => acknowledgeAutoPermissions(true)}
+          onDismiss={() => void acknowledgeAutoPermissions(false)}
+        />
         {screenMode === 'splash' && (
           <SplashScreen
             mediaCache={cacheRef.current}
@@ -2065,6 +2522,10 @@ export default function App() {
         onOpenFormats={() => setFormatsModalOpen(true)}
         onOpenExport={() => setExportModalOpen(true)}
         onOpenShortcuts={() => setShortcutsModalOpen(true)}
+        onOpenSettings={() => {
+          setSettingsInitialTab('storage');
+          setSettingsModalOpen(true);
+        }}
         onBackToHome={handleBackToHome}
         autoSaveState={autoSaveState}
         lastSavedAt={lastSavedAt}
@@ -2083,6 +2544,7 @@ export default function App() {
           aspectRatio={aspectRatio}
           clips={clips}
           tracks={tracks}
+          groups={groups}
           assets={assets}
           cache={cacheRef.current}
           selectedClip={selectedClip}
@@ -2115,6 +2577,7 @@ export default function App() {
               setMobileSheet('vault');
             }
           }}
+          onUpdateClip={handleUpdateClip}
           onTransformSelectedClip={handleTransformSelectedClip}
           onCommitClipHistory={handleCommitClipHistory}
           onPickChromaColor={handlePickChromaColor}
@@ -2130,6 +2593,7 @@ export default function App() {
       <TimelinePanel
         tracks={tracks}
         clips={clips}
+        groups={groups}
         assets={assets}
         markers={markers}
         selectedClipId={selectedClipId}
@@ -2192,6 +2656,8 @@ export default function App() {
         onAddAudioTrack={() => handleAddTrack('audio')}
         onAddTrack={handleAddTrack}
         onResetMix={handleResetMix}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
       />
 
       {/* Android Mobile Thumb-Zone Bottom Dock (< lg) */}
@@ -2385,6 +2851,28 @@ export default function App() {
         onCreateEmptyTrackOnly={(kind) => handleAddTrack(kind)}
       />
       <FormatsModal open={formatsModalOpen} onClose={() => setFormatsModalOpen(false)} />
+      <SettingsStorageModal
+        open={settingsModalOpen}
+        initialTab={settingsInitialTab}
+        onClose={() => setSettingsModalOpen(false)}
+        assets={assets}
+        mediaCacheStats={
+          cacheRef.current?.getCacheStats() ?? {
+            imageCount: 0,
+            videoCount: 0,
+            failedVideoCount: 0,
+          }
+        }
+        onClearTemporaryCache={handleClearTemporaryCache}
+        snapshots={autoSaveSnapshots}
+        lastSavedAt={lastSavedAt}
+        onSaveSnapshotNow={() => writeSnapshotNow('manual')}
+        onRestoreSnapshot={handleRestoreSnapshot}
+        onClearSnapshots={() => {
+          clearAutoSaveSnapshots();
+          setAutoSaveSnapshots([]);
+        }}
+      />
       <ExportModal
         open={exportModalOpen}
         onClose={() => setExportModalOpen(false)}
@@ -2392,6 +2880,7 @@ export default function App() {
         aspectRatio={aspectRatio}
         clips={clips}
         tracks={tracks}
+        groups={groups}
         assets={assets}
         savedGallery={savedGallery}
         onSaveToGallery={(res: ExportResult, adUnitId: string, renderedAspectRatio?: AspectRatio) => {
@@ -2422,6 +2911,12 @@ export default function App() {
       <KeyboardShortcutsModal
         open={shortcutsModalOpen}
         onClose={() => setShortcutsModalOpen(false)}
+      />
+      <AutoPermissionPopup
+        open={autoPermOpen}
+        runtime={detectedAndroidRuntime}
+        onAllow={() => acknowledgeAutoPermissions(true)}
+        onDismiss={() => void acknowledgeAutoPermissions(false)}
       />
       <ButtonNameHint />
       <OfflineIndicator />

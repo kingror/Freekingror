@@ -1,5 +1,5 @@
-import type { TimelineClip } from '../types/editor';
-import { clamp, evaluateKeyframes } from './timelineMath';
+import type { ClipGroup, TimelineClip, TimelineTrack } from '../types/editor';
+import { clamp, evaluateClipEffectiveTransform } from './timelineMath';
 
 export interface GizmoHandlePoint {
   id: 'nw' | 'ne' | 'sw' | 'se' | 'rotate';
@@ -34,9 +34,19 @@ export function getClipCanvasBox(
   clip: TimelineClip,
   localTime: number,
   width: number,
-  height: number
+  height: number,
+  tracks?: TimelineTrack[],
+  groups?: ClipGroup[],
+  playhead?: number
 ): ClipCanvasBox {
-  const tf = evaluateKeyframes(clip, clamp(localTime, 0, clip.duration));
+  const effectivePlayhead = playhead ?? clip.startTime + localTime;
+  const tf = evaluateClipEffectiveTransform(
+    clip,
+    clamp(localTime, 0, clip.duration),
+    effectivePlayhead,
+    tracks,
+    groups
+  );
   const safeScale = clamp(tf.scale, 0.15, 4);
   const cx = width / 2 + tf.x * width;
   const cy = height / 2 + tf.y * height;
@@ -113,6 +123,8 @@ export function hitTestPreviewPoint(params: {
   activeClipsBottomToTop: TimelineClip[];
   selectedClipId: string | null;
   handleRadius?: number;
+  tracks?: TimelineTrack[];
+  groups?: ClipGroup[];
 }): PreviewHitResult {
   const {
     px,
@@ -123,13 +135,15 @@ export function hitTestPreviewPoint(params: {
     activeClipsBottomToTop,
     selectedClipId,
     handleRadius = 20,
+    tracks,
+    groups,
   } = params;
 
   if (selectedClipId) {
     const sel = activeClipsBottomToTop.find((c) => c.id === selectedClipId);
     if (sel && sel.kind !== 'audio') {
       const localT = clamp(playhead - sel.startTime, 0, sel.duration);
-      const box = getClipCanvasBox(sel, localT, width, height);
+      const box = getClipCanvasBox(sel, localT, width, height, tracks, groups, playhead);
 
       if (Math.hypot(px - box.rotateHandle.x, py - box.rotateHandle.y) <= handleRadius) {
         return { type: 'rotate', clipId: sel.id };
@@ -150,7 +164,7 @@ export function hitTestPreviewPoint(params: {
     const clip = activeClipsBottomToTop[i];
     if (clip.kind === 'audio') continue;
     const localT = clamp(playhead - clip.startTime, 0, clip.duration);
-    const box = getClipCanvasBox(clip, localT, width, height);
+    const box = getClipCanvasBox(clip, localT, width, height, tracks, groups, playhead);
 
     const dx = px - box.cx;
     const dy = py - box.cy;

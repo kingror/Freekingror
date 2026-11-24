@@ -1,4 +1,4 @@
-import type { AspectRatio, ExportSettings, MediaAsset, TimelineClip, TimelineTrack } from '../types/editor';
+import type { AspectRatio, ClipGroup, ExportSettings, MediaAsset, TimelineClip, TimelineTrack, VideoCodec } from '../types/editor';
 import { MediaElementCache, renderCompositeFrame } from './compositor';
 import {
   clamp,
@@ -23,11 +23,24 @@ export interface RealExportCapabilities {
   webCodecsVideoEncoder: boolean;
   offlineAudioMixdown: boolean;
   mp4Supported: boolean;
+  hevcSupported: boolean;
   webmVp9Supported: boolean;
   activeCodecLabel: string;
 }
 
-export function getRealExportCapabilities(format: ExportSettings['format']): RealExportCapabilities {
+const HEVC_MIME_CANDIDATES = [
+  'video/mp4;codecs=hvc1.1.6.L93.B0,mp4a.40.2',
+  'video/mp4;codecs=hev1.1.6.L93.B0,mp4a.40.2',
+  'video/mp4;codecs=hvc1,mp4a',
+  'video/mp4;codecs=hev1,mp4a',
+  'video/mp4;codecs=hvc1',
+  'video/mp4;codecs=hev1',
+];
+
+export function getRealExportCapabilities(
+  format: ExportSettings['format'],
+  codec: VideoCodec = 'auto'
+): RealExportCapabilities {
   const webCodecsVideoEncoder = typeof VideoEncoder !== 'undefined';
   const offlineAudioMixdown =
     typeof window !== 'undefined' && typeof OfflineAudioContext !== 'undefined';
@@ -36,19 +49,41 @@ export function getRealExportCapabilities(format: ExportSettings['format']): Rea
     hasRecorder &&
     (MediaRecorder.isTypeSupported('video/mp4;codecs=avc1.42E01E,mp4a.40.2') ||
       MediaRecorder.isTypeSupported('video/mp4'));
+  const hevcSupported =
+    hasRecorder && HEVC_MIME_CANDIDATES.some((m) => MediaRecorder.isTypeSupported(m));
   const webmVp9Supported =
     hasRecorder && MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus');
-  const picked = pickSupportedMimeType(format);
+  const picked = pickSupportedMimeType(format, codec);
+
+  let activeCodecLabel = picked.mimeType;
+  if (format === 'wav') {
+    activeCodecLabel = 'PCM 16-bit WAV (44.1kHz Stereo)';
+  } else if (format === 'gif') {
+    activeCodecLabel = 'Animated GIF Frame Sequence';
+  } else if (codec === 'hevc') {
+    activeCodecLabel = hevcSupported
+      ? 'H.265 (HEVC · High-Efficiency Mobile)'
+      : `H.265 (HEVC Target · ${picked.mimeType} mux)`;
+  } else if (codec === 'h264') {
+    activeCodecLabel = `H.264 (AVC) · ${picked.mimeType}`;
+  } else if (codec === 'vp9') {
+    activeCodecLabel = `VP9 · ${picked.mimeType}`;
+  }
+
   return {
     webCodecsVideoEncoder,
     offlineAudioMixdown,
     mp4Supported,
+    hevcSupported,
     webmVp9Supported,
-    activeCodecLabel: format === 'wav' ? 'PCM 16-bit WAV (44.1kHz Stereo)' : picked.mimeType,
+    activeCodecLabel,
   };
 }
 
-export function pickSupportedMimeType(format: ExportSettings['format']): {
+export function pickSupportedMimeType(
+  format: ExportSettings['format'],
+  codec: VideoCodec = 'auto'
+): {
   mimeType: string;
   ext: string;
 } {
@@ -61,14 +96,29 @@ export function pickSupportedMimeType(format: ExportSettings['format']): {
     'video/mp4;codecs=avc1.4d002a,mp4a.40.2',
     'video/mp4;codecs=avc1,mp4a',
   ];
-  const webmCandidates = [
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp9',
-    'video/webm',
-    'video/webm;codecs=vp9,opus',
-  ];
+  const webmCandidates =
+    codec === 'vp9'
+      ? [
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp9',
+          'video/webm;codecs=vp8,opus',
+          'video/webm',
+        ]
+      : [
+          'video/webm;codecs=vp8,opus',
+          'video/webm;codecs=vp9',
+          'video/webm',
+          'video/webm;codecs=vp9,opus',
+        ];
 
   if (format === 'mp4' || format === 'mov') {
+    if (codec === 'hevc') {
+      for (const candidate of HEVC_MIME_CANDIDATES) {
+        if (MediaRecorder.isTypeSupported(candidate)) {
+          return { mimeType: candidate, ext: format };
+        }
+      }
+    }
     for (const candidate of mp4Candidates) {
       if (MediaRecorder.isTypeSupported(candidate)) {
         return { mimeType: candidate, ext: format };
@@ -88,7 +138,8 @@ export function pickSupportedMimeType(format: ExportSettings['format']): {
 export function estimateExportSizeMB(
   durationSec: number,
   bitrateMbps: number,
-  format: ExportSettings['format']
+  format: ExportSettings['format'],
+  codec: VideoCodec = 'auto'
 ): number {
   const safeDur = Math.max(1, durationSec);
   if (format === 'wav') {
@@ -98,7 +149,9 @@ export function estimateExportSizeMB(
   if (format === 'gif') {
     return Number((safeDur * 1.4).toFixed(1));
   }
-  return Number(((safeDur * bitrateMbps) / 8).toFixed(1));
+  // H.265 (HEVC) achieves ~35% smaller file footprint at equivalent mobile perceptual quality
+  const compressionFactor = codec === 'hevc' ? 0.65 : 1;
+  return Number((((safeDur * bitrateMbps) / 8) * compressionFactor).toFixed(1));
 }
 
 function encodeStereoWavBlob(audioBuffer: AudioBuffer): Blob {
@@ -289,6 +342,7 @@ async function renderMixedAudioBuffer(
 export async function renderProjectExport(params: {
   clips: TimelineClip[];
   tracks: TimelineTrack[];
+  groups?: ClipGroup[];
   assets: MediaAsset[];
   aspectRatio: AspectRatio;
   settings: ExportSettings;
@@ -296,7 +350,7 @@ export async function renderProjectExport(params: {
   onProgress: (pct: number) => void;
   signal: AbortSignal;
 }): Promise<ExportResult> {
-  const { clips, tracks, assets, aspectRatio, settings, projectTitle, onProgress, signal } = params;
+  const { clips, tracks, groups, assets, aspectRatio, settings, projectTitle, onProgress, signal } = params;
   const totalDuration = Math.max(1, getProjectDuration(clips));
   const safeSlug = (projectTitle || 'rorn_export')
     .toLowerCase()
@@ -362,7 +416,7 @@ export async function renderProjectExport(params: {
       withAudio: boolean
     ): Promise<{ blob: Blob; mimeType: string; ext: string }> => {
       const picked = withAudio
-        ? pickSupportedMimeType(settings.format)
+        ? pickSupportedMimeType(settings.format, settings.codec)
         : {
             mimeType:
               typeof MediaRecorder !== 'undefined' &&
@@ -468,6 +522,7 @@ export async function renderProjectExport(params: {
           playhead: t,
           clips,
           tracks,
+          groups,
           assets,
           cache,
           isPlaying: false,

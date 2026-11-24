@@ -1,5 +1,6 @@
 import type {
   AspectRatio,
+  ClipGroup,
   TimelineClip,
   TimelineMarker,
   TimelineTrack,
@@ -12,6 +13,9 @@ import {
 import { getProjectDuration } from './timelineMath';
 
 export const PROJECTS_STORAGE_KEY = 'rorn.projects.v1';
+export const AUTO_SAVE_SNAPSHOTS_KEY = 'rorn.autosave.snapshots.v1';
+export const AUTO_SAVE_INTERVAL_MS = 30_000;
+export const MAX_AUTO_SAVE_SNAPSHOTS = 12;
 
 export interface SavedProjectRecord {
   id: string;
@@ -19,6 +23,7 @@ export interface SavedProjectRecord {
   aspectRatio: AspectRatio;
   tracks: TimelineTrack[];
   clips: TimelineClip[];
+  groups?: ClipGroup[];
   markers: TimelineMarker[];
   playhead: number;
   durationSec: number;
@@ -28,6 +33,21 @@ export interface SavedProjectRecord {
   thumbnailSrc?: string;
   clipCount: number;
   exportedCount: number;
+}
+
+export interface AutoSaveSnapshotRecord {
+  id: string;
+  projectId: string;
+  title: string;
+  aspectRatio: AspectRatio;
+  tracks: TimelineTrack[];
+  clips: TimelineClip[];
+  groups: ClipGroup[];
+  markers: TimelineMarker[];
+  playhead: number;
+  durationSec: number;
+  savedAt: number;
+  reason: 'periodic-30s' | 'manual';
 }
 
 export function computeProjectProgress(params: {
@@ -267,4 +287,80 @@ export function captureCanvasThumbnailDataUrl(
     return undefined;
   }
 }
+
+export function loadAutoSaveSnapshots(projectId?: string): AutoSaveSnapshotRecord[] {
+  const storage = getSafeStorage();
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(AUTO_SAVE_SNAPSHOTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const sorted = [...parsed].sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
+    return projectId ? sorted.filter((s) => s.projectId === projectId) : sorted;
+  } catch {
+    return [];
+  }
+}
+
+export function savePeriodicAutoSaveSnapshot(params: {
+  projectId: string;
+  title: string;
+  aspectRatio: AspectRatio;
+  tracks: TimelineTrack[];
+  clips: TimelineClip[];
+  groups?: ClipGroup[];
+  markers: TimelineMarker[];
+  playhead: number;
+  savedAt?: number;
+  reason?: 'periodic-30s' | 'manual';
+}): AutoSaveSnapshotRecord[] {
+  const savedAt = params.savedAt ?? Date.now();
+  const snapshot: AutoSaveSnapshotRecord = {
+    id: `snap_${savedAt.toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    projectId: params.projectId,
+    title: params.title.trim() || 'Untitled Project',
+    aspectRatio: params.aspectRatio,
+    tracks: params.tracks,
+    clips: params.clips,
+    groups: params.groups ?? [],
+    markers: params.markers,
+    playhead: params.playhead,
+    durationSec: Number(getProjectDuration(params.clips).toFixed(1)),
+    savedAt,
+    reason: params.reason ?? 'periodic-30s',
+  };
+
+  const existing = loadAutoSaveSnapshots();
+  const next = [snapshot, ...existing].slice(0, MAX_AUTO_SAVE_SNAPSHOTS);
+  const storage = getSafeStorage();
+  if (storage) {
+    try {
+      storage.setItem(AUTO_SAVE_SNAPSHOTS_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota exceeded gracefully
+    }
+  }
+  return next;
+}
+
+export function clearAutoSaveSnapshots(projectId?: string): AutoSaveSnapshotRecord[] {
+  const remaining = projectId
+    ? loadAutoSaveSnapshots().filter((s) => s.projectId !== projectId)
+    : [];
+  const storage = getSafeStorage();
+  if (storage) {
+    try {
+      if (remaining.length === 0) {
+        storage.removeItem(AUTO_SAVE_SNAPSHOTS_KEY);
+      } else {
+        storage.setItem(AUTO_SAVE_SNAPSHOTS_KEY, JSON.stringify(remaining));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return remaining;
+}
+
 

@@ -11,7 +11,6 @@ interface ActiveHint {
   x: number;
   y: number;
   placement: 'above' | 'below';
-  mode: 'click' | 'hover';
 }
 
 function resolveButtonTarget(target: EventTarget | null): HTMLElement | null {
@@ -33,8 +32,6 @@ function getButtonCandidateLabel(el: HTMLElement): string {
 export const ButtonNameHint: React.FC = () => {
   const [hint, setHint] = useState<ActiveHint | null>(null);
   const timerRef = useRef<number | null>(null);
-  const activeElRef = useRef<HTMLElement | null>(null);
-  const activeModeRef = useRef<'click' | 'hover' | null>(null);
 
   useEffect(() => {
     const clearTimer = () => {
@@ -46,29 +43,33 @@ export const ButtonNameHint: React.FC = () => {
 
     const dismissHint = () => {
       clearTimer();
-      activeElRef.current = null;
-      activeModeRef.current = null;
       setHint(null);
     };
 
-    const showForElement = (el: HTMLElement, mode: 'click' | 'hover') => {
-      const candidateLabel = getButtonCandidateLabel(el);
-      if (!candidateLabel) return;
-      const visibleText = normalizeButtonDisplayLabel(el.innerText ?? el.textContent ?? '');
+    const handleClick = (e: MouseEvent) => {
+      const btn = resolveButtonTarget(e.target);
+      if (!btn) {
+        dismissHint();
+        return;
+      }
+
+      const candidateLabel = getButtonCandidateLabel(btn);
+      if (!candidateLabel) {
+        dismissHint();
+        return;
+      }
+
+      const visibleText = normalizeButtonDisplayLabel(btn.innerText ?? btn.textContent ?? '');
       if (!shouldShowFloatingButtonLabel({ visibleText, candidateLabel })) {
-        if (mode === 'hover' && activeModeRef.current === 'hover') {
-          dismissHint();
-        }
+        dismissHint();
         return;
       }
 
-      // Prevent jitter/vibration when pointer moves across child SVG paths of the same button
-      if (mode === 'hover' && activeElRef.current === el) {
+      const rect = btn.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) {
+        dismissHint();
         return;
       }
-
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
 
       const coords = computeFloatingHintCoords({
         anchorLeft: rect.left,
@@ -81,69 +82,24 @@ export const ButtonNameHint: React.FC = () => {
       });
 
       clearTimer();
-      activeElRef.current = el;
-      activeModeRef.current = mode;
       setHint({
         label: candidateLabel,
         x: coords.x,
         y: coords.y,
         placement: coords.placement,
-        mode,
       });
 
-      if (mode === 'click') {
-        timerRef.current = window.setTimeout(() => {
-          activeElRef.current = null;
-          activeModeRef.current = null;
-          timerRef.current = null;
-          setHint(null);
-        }, BUTTON_NAME_HINT_CLICK_TIMEOUT_MS);
-      }
-    };
-
-    const handleClick = (e: MouseEvent) => {
-      const btn = resolveButtonTarget(e.target);
-      if (!btn) {
-        dismissHint();
-        return;
-      }
-      // Always allow the button's own click action to execute normally;
-      // show the floating label for 2 seconds alongside the action.
-      showForElement(btn, 'click');
-    };
-
-    const handlePointerOver = (e: PointerEvent) => {
-      if (e.pointerType !== 'mouse') return;
-      const btn = resolveButtonTarget(e.target);
-      if (!btn) return;
-      // Avoid overriding an active 2-second click hint while still on the same button
-      if (activeModeRef.current === 'click' && activeElRef.current === btn) return;
-      showForElement(btn, 'hover');
-    };
-
-    const handlePointerOut = (e: PointerEvent) => {
-      if (e.pointerType !== 'mouse') return;
-      const fromBtn = resolveButtonTarget(e.target);
-      if (!fromBtn || activeElRef.current !== fromBtn) return;
-      if (e.relatedTarget instanceof Node && fromBtn.contains(e.relatedTarget)) return;
-      const toBtn = resolveButtonTarget(e.relatedTarget);
-      if (fromBtn !== toBtn) {
-        if (activeModeRef.current === 'hover') {
-          dismissHint();
-        } else if (e.relatedTarget instanceof Node) {
-          activeElRef.current = null;
-        }
-      }
+      // Strictly display for 0.30s upon button click and auto-dismiss cleanly
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setHint(null);
+      }, BUTTON_NAME_HINT_CLICK_TIMEOUT_MS);
     };
 
     document.addEventListener('click', handleClick, true);
-    document.addEventListener('pointerover', handlePointerOver, true);
-    document.addEventListener('pointerout', handlePointerOut, true);
     return () => {
       clearTimer();
       document.removeEventListener('click', handleClick, true);
-      document.removeEventListener('pointerover', handlePointerOver, true);
-      document.removeEventListener('pointerout', handlePointerOut, true);
     };
   }, []);
 

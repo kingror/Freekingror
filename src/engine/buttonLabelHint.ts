@@ -1,4 +1,4 @@
-export const BUTTON_NAME_HINT_CLICK_TIMEOUT_MS = 1000;
+export const BUTTON_NAME_HINT_CLICK_TIMEOUT_MS = 300;
 
 export function normalizeButtonDisplayLabel(rawLabel: string | null | undefined): string {
   if (!rawLabel) return '';

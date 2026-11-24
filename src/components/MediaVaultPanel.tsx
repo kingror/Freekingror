@@ -5,11 +5,13 @@ import {
   Clapperboard,
   Cpu,
   Diamond,
+  Droplets,
   Feather,
   Film,
   FlipHorizontal,
   FlipVertical,
   Gauge,
+  Layers,
   Loader2,
   Mic,
   Music,
@@ -33,7 +35,10 @@ import {
 import type {
   BezierCurvePoints,
   BlendMode,
+  BlurType,
+  ClipGroup,
   ClipMaskShape,
+  ClipTransform,
   EasingType,
   EmojiAnimationType,
   EmojiStyleType,
@@ -72,6 +77,7 @@ import {
 import { LUFS_PRESETS } from '../engine/audioNormalizer';
 import {
   BEZIER_EASING_PRESETS,
+  DEFAULT_BLUR_REGION,
   DEFAULT_COLOR_GRADE,
   DEFAULT_TRANSFORM,
   DEFAULT_VFX,
@@ -81,6 +87,7 @@ import {
   getPresetBezierPoints,
   type PipPresetId,
 } from '../engine/timelineMath';
+import { BLUR_TYPE_OPTIONS, resolveBlurType } from '../engine/blurEngine';
 import {
   DEFAULT_NEON_CONFIG,
   NEON_COLOR_PALETTE,
@@ -163,6 +170,17 @@ interface MediaVaultPanelProps {
   proxyPlaybackEnabled?: boolean;
   onToggleProxyPlayback?: () => void;
   onGenerateProxyForAsset?: (assetId: string) => void;
+  clips?: TimelineClip[];
+  groups?: ClipGroup[];
+  selectedClipIds?: string[];
+  onCreateClipGroup?: (name: string, clipIds: string[]) => void;
+  onDeleteClipGroup?: (groupId: string) => void;
+  onUpdateGroupTransform?: (groupId: string, patch: Partial<ClipTransform>) => void;
+  onAddGroupKeyframe?: (groupId: string, easing: EasingType) => void;
+  onRemoveGroupKeyframe?: (groupId: string, keyframeId: string) => void;
+  onUpdateTrackTransform?: (trackId: string, patch: Partial<ClipTransform>) => void;
+  onAddTrackKeyframe?: (trackId: string, easing: EasingType) => void;
+  onRemoveTrackKeyframe?: (trackId: string, keyframeId: string) => void;
 }
 
 const TEXT_PRESETS: {
@@ -350,6 +368,17 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
   proxyPlaybackEnabled = true,
   onToggleProxyPlayback,
   onGenerateProxyForAsset,
+  clips = [],
+  groups = [],
+  selectedClipIds = [],
+  onCreateClipGroup,
+  onDeleteClipGroup,
+  onUpdateGroupTransform,
+  onAddGroupKeyframe,
+  onRemoveGroupKeyframe,
+  onUpdateTrackTransform,
+  onAddTrackKeyframe,
+  onRemoveTrackKeyframe,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [lutCat, setLutCat] = useState<'All' | LutCategory>('All');
@@ -370,6 +399,86 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
   const [targetLufs, setTargetLufs] = useState<number>(-14);
   const [preventClipping, setPreventClipping] = useState<boolean>(true);
   const [transLoopPhase, setTransLoopPhase] = useState<number>(0.45);
+  const [compTargetKey, setCompTargetKey] = useState<string>(() => {
+    if (groups.length > 0) return `group:${groups[0].id}`;
+    const firstVisualTrack = tracks.find((t) => t.type !== 'audio');
+    return firstVisualTrack ? `track:${firstVisualTrack.id}` : '';
+  });
+
+  useEffect(() => {
+    if (groups.length > 0 && !compTargetKey.startsWith('group:')) {
+      setCompTargetKey(`group:${groups[0].id}`);
+    } else if (!compTargetKey) {
+      const firstVisual = tracks.find((t) => t.type !== 'audio');
+      if (firstVisual) setCompTargetKey(`track:${firstVisual.id}`);
+    }
+  }, [groups, tracks, compTargetKey]);
+
+  const compGroupClipIds = useMemo(() => {
+    if (selectedClipIds.length > 0) return selectedClipIds;
+    if (selectedClip) {
+      const sameTrackVisuals = clips
+        .filter((c) => c.trackId === selectedClip.trackId)
+        .map((c) => c.id);
+      return sameTrackVisuals.length > 0 ? sameTrackVisuals : [selectedClip.id];
+    }
+    return [];
+  }, [selectedClipIds, selectedClip, clips]);
+
+  const activeCompTarget = useMemo(() => {
+    if (compTargetKey.startsWith('group:')) {
+      const gid = compTargetKey.slice(6);
+      const grp = groups.find((g) => g.id === gid);
+      if (grp) {
+        return {
+          kind: 'group' as const,
+          id: grp.id,
+          transform: grp.transform,
+          keyframes: grp.keyframes,
+        };
+      }
+    }
+    const tid = compTargetKey.startsWith('track:') ? compTargetKey.slice(6) : compTargetKey;
+    const tr =
+      tracks.find((t) => t.id === tid && t.type !== 'audio') ??
+      tracks.find((t) => t.type !== 'audio');
+    if (tr) {
+      return {
+        kind: 'track' as const,
+        id: tr.id,
+        transform: tr.transform ?? { ...DEFAULT_TRANSFORM },
+        keyframes: tr.keyframes ?? [],
+      };
+    }
+    return null;
+  }, [compTargetKey, groups, tracks]);
+
+  const updateCompTransform = (patch: Partial<ClipTransform>) => {
+    if (!activeCompTarget) return;
+    if (activeCompTarget.kind === 'group') {
+      onUpdateGroupTransform?.(activeCompTarget.id, patch);
+    } else {
+      onUpdateTrackTransform?.(activeCompTarget.id, patch);
+    }
+  };
+
+  const addCompKeyframe = (easing: EasingType) => {
+    if (!activeCompTarget) return;
+    if (activeCompTarget.kind === 'group') {
+      onAddGroupKeyframe?.(activeCompTarget.id, easing);
+    } else {
+      onAddTrackKeyframe?.(activeCompTarget.id, easing);
+    }
+  };
+
+  const removeCompKeyframe = (kfId: string) => {
+    if (!activeCompTarget) return;
+    if (activeCompTarget.kind === 'group') {
+      onRemoveGroupKeyframe?.(activeCompTarget.id, kfId);
+    } else {
+      onRemoveTrackKeyframe?.(activeCompTarget.id, kfId);
+    }
+  };
 
   const [isRecording, setIsRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
@@ -1734,6 +1843,160 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
                   </span>
                 </div>
               )}
+            </div>
+
+            {/* Selective Region Blur Control Card (Synced with PreviewStage Blur Overlay) */}
+            <div
+              data-testid="vfx-region-blur-card"
+              className="rounded-xl border border-cyan-400/25 bg-cyan-500/[0.06] backdrop-blur-md p-2.5 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 flex items-center gap-1.5">
+                  <Droplets className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <div className="text-[11px] font-bold text-zinc-100">
+                    Selective Region Blur
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={!selectedClip || selectedClip.kind === 'audio'}
+                  onClick={() => {
+                    if (!selectedClip) return;
+                    onUpdateClip(selectedClip.id, (p) => ({
+                      ...p,
+                      blurRegion: p.blurRegion?.enabled
+                        ? { ...p.blurRegion, enabled: false }
+                        : { ...(p.blurRegion ?? DEFAULT_BLUR_REGION), enabled: true },
+                    }));
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-colors shrink-0 disabled:opacity-40 ${
+                    selectedClip?.blurRegion?.enabled
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'bg-white/10 text-zinc-200 hover:bg-white/15'
+                  }`}
+                >
+                  {selectedClip?.blurRegion?.enabled ? 'Active' : 'Enable'}
+                </button>
+              </div>
+              {selectedClip?.blurRegion?.enabled && (
+                <div className="space-y-2">
+                  <div>
+                    <div className="flex items-center justify-between text-[10px] text-zinc-300 mb-1">
+                      <span>Blur Type</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateClip(selectedClip.id, (p) => ({
+                            ...p,
+                            blurRegion: {
+                              ...(p.blurRegion ?? DEFAULT_BLUR_REGION),
+                              enabled: true,
+                              shape:
+                                p.blurRegion?.shape === 'ellipse' ? 'rect' : 'ellipse',
+                            },
+                          }))
+                        }
+                        className="px-1.5 py-0.5 rounded bg-black/40 border border-white/15 text-[9.5px]"
+                      >
+                        Shape: {selectedClip.blurRegion.shape === 'ellipse' ? 'Oval' : 'Rect'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {BLUR_TYPE_OPTIONS.map((opt) => {
+                        const active = resolveBlurType(selectedClip.blurRegion?.blurType) === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            title={opt.description}
+                            data-testid={`vfx-blur-type-${opt.id}`}
+                            onClick={() =>
+                              onUpdateClip(selectedClip.id, (p) => ({
+                                ...p,
+                                blurRegion: {
+                                  ...(p.blurRegion ?? DEFAULT_BLUR_REGION),
+                                  enabled: true,
+                                  blurType: opt.id as BlurType,
+                                },
+                              }))
+                            }
+                            className={`px-1.5 py-1 rounded text-[9.5px] font-medium border transition-colors ${
+                              active
+                                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 font-semibold'
+                                : 'border-white/10 bg-black/30 text-zinc-300 hover:bg-white/[0.08]'
+                            }`}
+                          >
+                            {opt.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[10px] text-zinc-300 mb-0.5">
+                      <span>Strength</span>
+                      <span className="font-mono-tabular text-cyan-200">
+                        {selectedClip.blurRegion.intensity}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={selectedClip.blurRegion.intensity}
+                      aria-label="VFX Blur Strength"
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        onUpdateClip(selectedClip.id, (p) => ({
+                          ...p,
+                          blurRegion: {
+                            ...(p.blurRegion ?? DEFAULT_BLUR_REGION),
+                            enabled: true,
+                            intensity: val,
+                          },
+                        }));
+                      }}
+                      className="w-full studio-slider"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[10px] text-zinc-300 mb-0.5">
+                      <span>Feather</span>
+                      <span
+                        data-testid="vfx-blur-feather-value"
+                        className="font-mono-tabular text-cyan-200"
+                      >
+                        {selectedClip.blurRegion.feather}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      data-testid="vfx-blur-feather-slider"
+                      value={selectedClip.blurRegion.feather}
+                      aria-label="VFX Blur Feather"
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        onUpdateClip(selectedClip.id, (p) => ({
+                          ...p,
+                          blurRegion: {
+                            ...(p.blurRegion ?? DEFAULT_BLUR_REGION),
+                            enabled: true,
+                            feather: val,
+                          },
+                        }));
+                      }}
+                      className="w-full studio-slider"
+                    />
+                  </div>
+                </div>
+              )}
+              <p className="text-[9.5px] text-zinc-400">
+                Use the <strong className="text-cyan-300">Blur</strong> button on the preview stage to drag &amp; resize the outlined mask directly over the frame.
+              </p>
             </div>
 
             <div className="flex items-center justify-between">
@@ -3308,6 +3571,152 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
                   </div>
                 );
               })()}
+
+              {/* Nested Track & Clip Group Composition Keyframes */}
+              <div
+                data-testid="group-keyframes-section"
+                className="rounded-xl border border-violet-400/25 bg-violet-500/[0.06] p-2.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-violet-200 flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-violet-300" />
+                    Group &amp; Track Keyframes
+                  </span>
+                  {onCreateClipGroup && (
+                    <button
+                      type="button"
+                      data-testid="create-clip-group-btn"
+                      onClick={() => {
+                        const targetIds =
+                          compGroupClipIds.length > 0
+                            ? compGroupClipIds
+                            : [selectedClip.id];
+                        onCreateClipGroup(
+                          `Group ${(groups?.length ?? 0) + 1}`,
+                          targetIds
+                        );
+                      }}
+                      className="px-2 py-1 rounded bg-violet-500/25 hover:bg-violet-500/35 text-violet-100 text-[10px] font-semibold"
+                    >
+                      + Create Group
+                    </button>
+                  )}
+                </div>
+
+                {/* Target Selector: Groups + Visual Tracks */}
+                <div className="space-y-1.5">
+                  <label className="text-[10px] text-zinc-400 block">
+                    Animation Target (Group or Whole Track)
+                    <select
+                      aria-label="Composition Animation Target"
+                      value={compTargetKey}
+                      onChange={(e) => setCompTargetKey(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-white/10 bg-black/45 px-2 py-1.5 text-[11px] text-zinc-100"
+                    >
+                      {(groups ?? []).map((g) => (
+                        <option key={g.id} value={`group:${g.id}`} className="bg-[#0E131E]">
+                          Group: {g.name} ({g.clipIds.length} clips)
+                        </option>
+                      ))}
+                      {tracks
+                        .filter((t) => t.type !== 'audio')
+                        .map((t) => (
+                          <option key={t.id} value={`track:${t.id}`} className="bg-[#0E131E]">
+                            Track: {t.label} ({t.keyframes?.length ?? 0} kfs)
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                </div>
+
+                {activeCompTarget && (
+                  <div className="space-y-2 pt-1 border-t border-white/10">
+                    <div className="grid grid-cols-2 gap-2">
+                      <GlassSlider
+                        label="Comp Scale"
+                        value={Math.round((activeCompTarget.transform?.scale ?? 1) * 100)}
+                        min={20}
+                        max={250}
+                        unit="%"
+                        onChange={(v) =>
+                          updateCompTransform({ scale: Number((v / 100).toFixed(2)) })
+                        }
+                      />
+                      <GlassSlider
+                        label="Comp Rotate"
+                        value={activeCompTarget.transform?.rotation ?? 0}
+                        min={-180}
+                        max={180}
+                        unit="°"
+                        onChange={(v) => updateCompTransform({ rotation: v })}
+                      />
+                      <GlassSlider
+                        label="Comp X"
+                        value={Math.round((activeCompTarget.transform?.x ?? 0) * 100)}
+                        min={-80}
+                        max={80}
+                        unit="%"
+                        onChange={(v) => updateCompTransform({ x: v / 100 })}
+                      />
+                      <GlassSlider
+                        label="Comp Opacity"
+                        value={Math.round((activeCompTarget.transform?.opacity ?? 1) * 100)}
+                        min={0}
+                        max={100}
+                        unit="%"
+                        onChange={(v) =>
+                          updateCompTransform({ opacity: Number((v / 100).toFixed(2)) })
+                        }
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        data-testid="add-group-keyframe-btn"
+                        onClick={() => addCompKeyframe(keyframeEasing)}
+                        className="flex-1 py-1.5 px-2.5 rounded-lg bg-violet-500/25 hover:bg-violet-500/35 text-violet-100 text-[10px] font-semibold flex items-center justify-center gap-1"
+                      >
+                        <Diamond className="w-2.5 h-2.5" /> Add Group Keyframe @ {formatShortTime(playhead)}
+                      </button>
+                      {activeCompTarget.kind === 'group' && onDeleteClipGroup && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteClipGroup(activeCompTarget.id)}
+                          className="px-2 py-1.5 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 text-[10px] font-semibold"
+                        >
+                          Ungroup
+                        </button>
+                      )}
+                    </div>
+
+                    {activeCompTarget.keyframes.length > 0 && (
+                      <div className="space-y-1 max-h-28 overflow-y-auto studio-scroll">
+                        {[...activeCompTarget.keyframes]
+                          .sort((a, b) => a.time - b.time)
+                          .map((gkf) => (
+                            <div
+                              key={gkf.id}
+                              className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-black/35 text-zinc-200"
+                            >
+                              <span className="font-mono-tabular">
+                                ◆ {formatShortTime(gkf.time)} · {Math.round(gkf.scale * 100)}% ·{' '}
+                                {gkf.rotation}°
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => removeCompKeyframe(gkf.id)}
+                                className="text-rose-400 hover:text-rose-300"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )
         )}

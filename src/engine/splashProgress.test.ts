@@ -5,7 +5,11 @@ import {
   APP_PACKAGE_NAME,
   SPLASH_DURATION_MS,
   computeSplashProgress,
+  formatSplashTimecode,
+  getSplashBootPhases,
   getSplashStageLabel,
+  getSplashTimelinePreviewTracks,
+  getSplashWaveformProfile,
   shouldSkipSplashFromSearch,
 } from './splashProgress';
 
@@ -42,4 +46,65 @@ test('shouldSkipSplashFromSearch only skips when autostart=1', () => {
   assert.equal(shouldSkipSplashFromSearch('?foo=bar'), false);
   assert.equal(shouldSkipSplashFromSearch('?autostart=0'), false);
   assert.equal(shouldSkipSplashFromSearch('?autostart=1'), true);
+});
+
+test('getSplashBootPhases tracks done/active/pending phases across 1-100%', () => {
+  const early = getSplashBootPhases(10);
+  assert.deepEqual(
+    early.map((p) => p.status),
+    ['active', 'pending', 'pending', 'pending']
+  );
+
+  const mid = getSplashBootPhases(45);
+  assert.deepEqual(
+    mid.map((p) => p.status),
+    ['done', 'active', 'pending', 'pending']
+  );
+
+  const late = getSplashBootPhases(92);
+  assert.deepEqual(
+    late.map((p) => p.status),
+    ['done', 'done', 'done', 'active']
+  );
+
+  const complete = getSplashBootPhases(100);
+  assert.deepEqual(
+    complete.map((p) => p.status),
+    ['done', 'done', 'done', 'done']
+  );
+});
+
+test('formatSplashTimecode formats elapsedMs as 30fps SMPTE timecode', () => {
+  assert.equal(formatSplashTimecode(0), '00:00:00:00');
+  assert.equal(formatSplashTimecode(-50), '00:00:00:00');
+  assert.equal(formatSplashTimecode(1000, 30), '00:00:01:00');
+  assert.equal(formatSplashTimecode(1500, 30), '00:00:01:15');
+  assert.equal(formatSplashTimecode(62500, 30), '00:01:02:15');
+});
+
+test('getSplashWaveformProfile generates bounded normalized studio bar heights', () => {
+  const bars = getSplashWaveformProfile(28);
+  assert.equal(bars.length, 28);
+  for (const h of bars) {
+    assert.ok(h >= 0.22 && h <= 1, `waveform bar height ${h} out of bounds`);
+  }
+});
+
+test('getSplashTimelinePreviewTracks activates and completes clips across 1-100%', () => {
+  const start = getSplashTimelinePreviewTracks(1);
+  assert.equal(start.length, 3);
+  assert.equal(start[0].clips[0].active, false);
+
+  const mid = getSplashTimelinePreviewTracks(60);
+  assert.equal(mid[1].clips[0].completed, true); // V1 Scene A (2..47)
+  assert.equal(mid[0].clips[1].active, true); // V2 Scopes (56..88)
+  assert.equal(mid[0].clips[1].completed, false);
+
+  const done = getSplashTimelinePreviewTracks(100);
+  for (const track of done) {
+    for (const clip of track.clips) {
+      assert.equal(clip.active, true);
+      assert.equal(clip.completed, true);
+    }
+  }
 });

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Film, FolderOpen, Loader2, Share2, X, Zap } from 'lucide-react';
 import type {
   AspectRatio,
+  ClipGroup,
   ExportFormat,
   ExportResolution,
   ExportSettings,
@@ -9,6 +10,7 @@ import type {
   SavedGalleryItem,
   TimelineClip,
   TimelineTrack,
+  VideoCodec,
 } from '../types/editor';
 import {
   estimateExportSizeMB,
@@ -41,6 +43,7 @@ interface ExportModalProps {
   aspectRatio: AspectRatio;
   clips: TimelineClip[];
   tracks: TimelineTrack[];
+  groups?: ClipGroup[];
   assets: MediaAsset[];
   savedGallery: SavedGalleryItem[];
   onSaveToGallery: (
@@ -57,6 +60,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   aspectRatio,
   clips,
   tracks,
+  groups,
   assets,
   savedGallery,
   onSaveToGallery,
@@ -65,6 +69,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [exportAspectRatio, setExportAspectRatio] = useState<AspectRatio>(aspectRatio);
   const [settings, setSettings] = useState<ExportSettings>({
     format: 'mp4',
+    codec: 'auto',
     resolution: '1080p',
     fps: 30,
     bitrateMbps: 16,
@@ -85,6 +90,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }
   }, [open, aspectRatio]);
 
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && status !== 'rendering') {
+        abortRef.current?.abort();
+        setStatus('idle');
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, status, onClose]);
+
   const handleAdUnlock = useCallback((adUnitId: string, passLabel?: string) => {
     setVerifiedAdUnitId(adUnitId);
     setAdUnlocked(true);
@@ -94,8 +112,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   if (!open) return null;
 
   const durationSec = Math.max(1, getProjectDuration(clips));
-  const estMB = estimateExportSizeMB(durationSec, settings.bitrateMbps, settings.format);
-  const capabilities = getRealExportCapabilities(settings.format);
+  const activeCodec: VideoCodec = settings.codec ?? 'auto';
+  const estMB = estimateExportSizeMB(durationSec, settings.bitrateMbps, settings.format, activeCodec);
+  const capabilities = getRealExportCapabilities(settings.format, activeCodec);
   const livePass = getAdPassStatus();
   const activePresetId = findMatchingSocialPresetId(exportAspectRatio, settings);
 
@@ -134,6 +153,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       const res = await renderProjectExport({
         clips,
         tracks,
+        groups,
         assets,
         aspectRatio: activeAr,
         settings: activeSettings,
@@ -156,6 +176,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const applySocialPreset = (preset: SocialExportPreset, renderImmediately: boolean) => {
     const nextSettings: ExportSettings = {
       format: preset.format,
+      codec: preset.codec ?? (preset.format === 'webm' ? 'vp9' : 'auto'),
       resolution: preset.resolution,
       fps: preset.fps,
       bitrateMbps: preset.bitrateMbps,
@@ -344,14 +365,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   </span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                  {SOCIAL_EXPORT_PRESETS.map((preset) => {
+                  {SOCIAL_EXPORT_PRESETS.map((preset, idx) => {
                     const isActive = activePresetId === preset.id;
+                    const isOrphanTail =
+                      idx === SOCIAL_EXPORT_PRESETS.length - 1 &&
+                      SOCIAL_EXPORT_PRESETS.length % 3 === 1;
                     return (
                       <div
                         key={preset.id}
                         role="group"
                         aria-label={`${preset.label} preset`}
                         className={`rounded-xl border transition-colors flex flex-col justify-between p-2 gap-1.5 ${
+                          isOrphanTail ? 'col-span-2 sm:col-span-3' : ''
+                        } ${
                           isActive
                             ? 'border-amber-400 bg-amber-500/15'
                             : 'border-white/10 bg-[#161A24] hover:border-white/25'
@@ -431,7 +457,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       key={fmt}
                       type="button"
                       disabled={status === 'rendering'}
-                      onClick={() => setSettings((s) => ({ ...s, format: fmt }))}
+                      onClick={() =>
+                        setSettings((s) => ({
+                          ...s,
+                          format: fmt,
+                          codec:
+                            fmt === 'webm' && (s.codec === 'hevc' || s.codec === 'h264')
+                              ? 'vp9'
+                              : (fmt === 'mp4' || fmt === 'mov') && s.codec === 'vp9'
+                              ? 'auto'
+                              : s.codec,
+                        }))
+                      }
                       className={`min-h-[38px] rounded-lg border text-xs font-mono-tabular font-semibold uppercase transition-colors ${
                         settings.format === fmt
                           ? 'border-amber-500 bg-amber-500/20 text-amber-300'
@@ -442,12 +479,79 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     </button>
                   ))}
                 </div>
-                <p className="text-[11px] font-mono-tabular text-zinc-400">
-                  Encoder: {capabilities.activeCodecLabel} ·{' '}
-                  {capabilities.offlineAudioMixdown ? '44.1kHz Offline Audio DSP' : 'Audio Direct'}
-                  {capabilities.webCodecsVideoEncoder ? ' · WebCodecs Ready' : ''}
-                </p>
               </div>
+
+              {/* Video Codec Selector including H.265 (HEVC) */}
+              {settings.format !== 'wav' && settings.format !== 'gif' && (
+                <div className="space-y-1.5" data-testid="export-codec-selector">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-zinc-300">Video Codec</span>
+                    {activeCodec === 'hevc' && (
+                      <span
+                        data-testid="export-hevc-savings-badge"
+                        className="text-[10px] font-mono-tabular text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded px-1.5 py-0.5"
+                      >
+                        ~35% smaller mobile file size
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        { id: 'auto', label: 'Auto', sub: 'Device Optimal' },
+                        { id: 'h264', label: 'H.264 (AVC)', sub: 'Broad Compat' },
+                        { id: 'hevc', label: 'H.265 (HEVC)', sub: 'Mobile High-Eff' },
+                        { id: 'vp9', label: 'VP9', sub: 'WebM / YT' },
+                      ] as const
+                    ).map((opt) => {
+                      const selected = activeCodec === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={status === 'rendering'}
+                          data-testid={`export-codec-${opt.id}`}
+                          aria-pressed={selected}
+                          onClick={() =>
+                            setSettings((s) => ({
+                              ...s,
+                              codec: opt.id,
+                              format:
+                                (opt.id === 'hevc' || opt.id === 'h264') && s.format === 'webm'
+                                  ? 'mp4'
+                                  : opt.id === 'vp9' && (s.format === 'mp4' || s.format === 'mov')
+                                  ? 'webm'
+                                  : s.format,
+                            }))
+                          }
+                          className={`min-h-[42px] rounded-lg border px-2 py-1.5 text-left transition-colors duration-75 ${
+                            selected
+                              ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+                              : 'border-white/10 bg-[#161A24] text-zinc-300 hover:bg-[#1E2330]'
+                          }`}
+                        >
+                          <div className="text-[11px] font-semibold leading-tight truncate">
+                            {opt.label}
+                          </div>
+                          <div className="text-[9px] font-mono-tabular text-zinc-400 truncate mt-0.5">
+                            {opt.sub}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p
+                    data-testid="export-encoder-status"
+                    className="text-[11px] font-mono-tabular text-zinc-400"
+                  >
+                    Encoder: {capabilities.activeCodecLabel} ·{' '}
+                    {capabilities.offlineAudioMixdown
+                      ? '44.1kHz Offline Audio DSP'
+                      : 'Audio Direct'}
+                    {capabilities.webCodecsVideoEncoder ? ' · WebCodecs Ready' : ''}
+                  </p>
+                </div>
+              )}
 
               {/* Resolution */}
               {settings.format !== 'wav' && (

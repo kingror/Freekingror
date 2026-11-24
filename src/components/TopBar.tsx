@@ -6,6 +6,7 @@ import {
   HardDrive,
   Keyboard,
   Redo2,
+  Settings,
   Share,
   Undo2,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ interface TopBarProps {
   onRedo: () => void;
   onOpenFormats: () => void;
   onOpenShortcuts?: () => void;
+  onOpenSettings?: () => void;
   onOpenExport: () => void;
   onBackToHome?: () => void;
   autoSaveState?: AutoSaveStatus;
@@ -44,6 +46,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onRedo,
   onOpenFormats,
   onOpenShortcuts,
+  onOpenSettings,
   onOpenExport,
   onBackToHome,
   autoSaveState = 'saved',
@@ -181,10 +184,23 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenShortcuts}
             aria-label="Keyboard Shortcuts (?)"
             title="Keyboard Shortcuts (?)"
-            className="h-8 w-8 sm:h-9 sm:w-9 lg:w-auto lg:px-2.5 flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#151821] text-xs font-medium text-zinc-200 hover:bg-[#1E2330] transition-colors whitespace-nowrap shrink-0"
+            className="hidden sm:flex h-9 w-9 lg:w-auto lg:px-2.5 items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#151821] text-xs font-medium text-zinc-200 hover:bg-[#1E2330] transition-colors whitespace-nowrap shrink-0"
           >
             <Keyboard className="w-3.5 h-3.5 text-amber-300 shrink-0" />
             <span className="hidden lg:inline">Shortcuts</span>
+          </button>
+        )}
+
+        {onOpenSettings && (
+          <button
+            type="button"
+            data-testid="topbar-settings-btn"
+            onClick={onOpenSettings}
+            aria-label="Settings & Storage Cache"
+            title="Storage & Auto-Save"
+            className="h-8 w-8 sm:h-9 sm:w-9 flex items-center justify-center rounded-lg border border-white/10 bg-[#151821] text-zinc-200 hover:bg-[#1E2330] transition-colors shrink-0"
+          >
+            <Settings className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
           </button>
         )}
 

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Crosshair,
+  Droplets,
   Grid,
   Maximize2,
   Minimize2,
@@ -18,14 +19,31 @@ import {
 } from 'lucide-react';
 import type {
   AspectRatio,
+  BlurRegionConfig,
+  BlurType,
+  ClipGroup,
   MediaAsset,
   TimelineClip,
   TimelineTrack,
   TransitionType,
 } from '../types/editor';
 import { MediaElementCache, renderCompositeFrame } from '../engine/compositor';
+import { planAheadOfTimeDecodeTargets } from '../engine/framePreloader';
 import { rgbToHex, type HistogramData } from '../engine/colorEngine';
-import { clamp, evaluateKeyframes, formatTimecode, getCanvasDimensions } from '../engine/timelineMath';
+import {
+  BLUR_TYPE_OPTIONS,
+  getBlurTypeMeta,
+  resolveBlurType,
+} from '../engine/blurEngine';
+import {
+  DEFAULT_BLUR_REGION,
+  clamp,
+  evaluateClipEffectiveTransform,
+  formatTimecode,
+  getCanvasDimensions,
+  resizeBlurRegionFromHandle,
+  type BlurRegionDragHandle,
+} from '../engine/timelineMath';
 import {
   computeGizmoDragUpdate,
   getClipCanvasBox,
@@ -44,6 +62,7 @@ interface PreviewStageProps {
   aspectRatio: AspectRatio;
   clips: TimelineClip[];
   tracks: TimelineTrack[];
+  groups?: ClipGroup[];
   assets: MediaAsset[];
   cache: MediaElementCache;
   selectedClip: TimelineClip | null;
@@ -61,6 +80,7 @@ interface PreviewStageProps {
   onSelectClip: (clipId: string) => void;
   onOpenTextEditor?: (clipId: string) => void;
   onOpenEmojiEditor?: (clipId: string) => void;
+  onUpdateClip?: (clipId: string, updater: (prev: TimelineClip) => TimelineClip) => void;
   onTransformSelectedClip: (
     clipId: string,
     patch: { x?: number; y?: number; scale?: number; rotation?: number }
@@ -85,6 +105,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
   aspectRatio,
   clips,
   tracks,
+  groups = [],
   assets,
   cache,
   selectedClip,
@@ -102,6 +123,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
   onSelectClip,
   onOpenTextEditor,
   onOpenEmojiEditor,
+  onUpdateClip,
   onTransformSelectedClip,
   onCommitClipHistory,
   onPickChromaColor,
@@ -113,9 +135,20 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const frameBoxRef = useRef<HTMLDivElement>(null);
   const [histogram, setHistogram] = useState<HistogramData | null>(null);
   const [renderTick, setRenderTick] = useState(0);
   const [snapGuides, setSnapGuides] = useState<{ x: boolean; y: boolean }>({ x: false, y: false });
+  const [blurEditActive, setBlurEditActive] = useState(false);
+  const [blurDrag, setBlurDrag] = useState<{
+    clipId: string;
+    handle: BlurRegionDragHandle;
+    startClientX: number;
+    startClientY: number;
+    origRegion: BlurRegionConfig;
+    preDragClips: TimelineClip[];
+    didMutate: boolean;
+  } | null>(null);
   const [vuLevel, setVuLevel] = useState<LiveAudioLevelSnapshot>({
     rms: 0,
     peak: 0,
@@ -178,12 +211,154 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [isPlaying, getLiveAudioLevels]);
 
+  const lastPrewarmAtRef = useRef<number>(0);
+  const playbackFrameCounterRef = useRef<number>(0);
+  const latestCompositeArgsRef = useRef({
+    playhead,
+    playbackRate,
+    clips,
+    tracks,
+    groups,
+    assets,
+    cache,
+    isPlaying,
+    showSafeMargins,
+    showScopes,
+    selectedClipId: selectedClip?.id ?? null,
+    isSelectedVisualActive,
+    eyedropperActive,
+    blurEditActive,
+    snapGuides,
+    previewLutOverride,
+    previewTransitionOverride,
+    preferProxy,
+    width: dims.width,
+    height: dims.height,
+  });
+  latestCompositeArgsRef.current = {
+    playhead,
+    playbackRate,
+    clips,
+    tracks,
+    groups,
+    assets,
+    cache,
+    isPlaying,
+    showSafeMargins,
+    showScopes,
+    selectedClipId: selectedClip?.id ?? null,
+    isSelectedVisualActive,
+    eyedropperActive,
+    blurEditActive,
+    snapGuides,
+    previewLutOverride,
+    previewTransitionOverride,
+    preferProxy,
+    width: dims.width,
+    height: dims.height,
+  };
+
+  // Ahead-of-time multi-track frame decoder prewarm (throttled during playback, immediate on seek/scrub)
+  useEffect(() => {
+    const now = performance.now();
+    if (isPlaying && now - lastPrewarmAtRef.current < 120) {
+      return;
+    }
+    lastPrewarmAtRef.current = now;
+    const targets = planAheadOfTimeDecodeTargets({
+      playhead,
+      lookaheadSec: 1.75,
+      playbackRate,
+      clips,
+      tracks,
+      assets,
+      preferProxy,
+    });
+    if (targets.length > 0) {
+      cache.prewarmUpcomingMedia(targets, () => setRenderTick((n) => n + 1));
+    }
+  }, [playhead, playbackRate, isPlaying, clips, tracks, assets, preferProxy, cache]);
+
+  // Video-frame synchronized composite refresh during active playback (avoids duplicate rAF redraws while keeping video frames crisp)
+  useEffect(() => {
+    if (!isPlaying) return;
+    let cancelled = false;
+    type VideoWithVfc = HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    };
+    const vfcHandles = new Map<VideoWithVfc, number>();
+
+    const drawLatestFrame = () => {
+      if (cancelled) return;
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const args = latestCompositeArgsRef.current;
+      const ctx = canvas.getContext('2d', {
+        willReadFrequently: args.showScopes || args.eyedropperActive,
+      });
+      if (!ctx) return;
+
+      playbackFrameCounterRef.current += 1;
+      const shouldSampleScopes = args.showScopes && playbackFrameCounterRef.current % 4 === 0;
+
+      const hist = renderCompositeFrame({
+        ctx,
+        width: args.width,
+        height: args.height,
+        playhead: args.playhead,
+        clips: args.clips,
+        tracks: args.tracks,
+        groups: args.groups,
+        assets: args.assets,
+        cache: args.cache,
+        isPlaying: true,
+        showSafeMargins: args.showSafeMargins,
+        computeHistogram: shouldSampleScopes,
+        selectedClipId: args.selectedClipId,
+        showSelectionBox: false,
+        snapGuides: args.snapGuides,
+        previewLutOverride: args.previewLutOverride,
+        previewTransitionOverride: args.previewTransitionOverride,
+        preferProxy: args.preferProxy,
+        onAssetLoad: () => setRenderTick((n) => n + 1),
+      });
+
+      if (shouldSampleScopes && hist) {
+        setHistogram(hist);
+      }
+    };
+
+    for (const rawVid of cache.getActiveVideoElements()) {
+      const vid = rawVid as VideoWithVfc;
+      if (typeof vid.requestVideoFrameCallback === 'function') {
+        const onVideoFrame = () => {
+          if (cancelled) return;
+          drawLatestFrame();
+          if (!cancelled && typeof vid.requestVideoFrameCallback === 'function') {
+            vfcHandles.set(vid, vid.requestVideoFrameCallback(onVideoFrame));
+          }
+        };
+        vfcHandles.set(vid, vid.requestVideoFrameCallback(onVideoFrame));
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      for (const [vid, handle] of vfcHandles.entries()) {
+        vid.cancelVideoFrameCallback?.(handle);
+      }
+      vfcHandles.clear();
+    };
+  }, [isPlaying, cache, renderTick]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d', { willReadFrequently: showScopes || eyedropperActive });
     if (!ctx) return;
 
+    const shouldSampleScopes = showScopes && (!isPlaying || playbackFrameCounterRef.current % 4 === 0);
     const hist = renderCompositeFrame({
       ctx,
       width: dims.width,
@@ -191,13 +366,14 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       playhead,
       clips,
       tracks,
+      groups,
       assets,
       cache,
       isPlaying,
       showSafeMargins,
-      computeHistogram: showScopes,
+      computeHistogram: shouldSampleScopes,
       selectedClipId: selectedClip?.id ?? null,
-      showSelectionBox: !isPlaying && !eyedropperActive && isSelectedVisualActive,
+      showSelectionBox: !isPlaying && !eyedropperActive && !blurEditActive && isSelectedVisualActive,
       snapGuides,
       previewLutOverride,
       previewTransitionOverride,
@@ -205,13 +381,14 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       onAssetLoad: () => setRenderTick((n) => n + 1),
     });
 
-    if (showScopes && hist) {
+    if (shouldSampleScopes && hist) {
       setHistogram(hist);
     }
   }, [
     playhead,
     clips,
     tracks,
+    groups,
     assets,
     cache,
     isPlaying,
@@ -220,6 +397,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     selectedClip?.id,
     isSelectedVisualActive,
     eyedropperActive,
+    blurEditActive,
     snapGuides,
     previewLutOverride,
     previewTransitionOverride,
@@ -248,6 +426,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             playhead,
             clips,
             tracks,
+            groups,
             assets,
             cache,
             isPlaying: false,
@@ -276,6 +455,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     playhead,
     clips,
     tracks,
+    groups,
     assets,
     cache,
     previewLutOverride,
@@ -316,6 +496,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       playhead,
       clips,
       tracks,
+      groups,
       assets,
       cache,
       isPlaying: false,
@@ -367,6 +548,8 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       activeClipsBottomToTop: activeVisualClips,
       selectedClipId: selectedClip?.id ?? null,
       handleRadius: 24,
+      tracks,
+      groups,
     });
 
     const targetClip = hit
@@ -383,8 +566,22 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
 
     const mode: 'move' | 'resize' | 'rotate' = hit ? hit.type : 'move';
     const localT = clamp(playhead - targetClip.startTime, 0, targetClip.duration);
-    const box = getClipCanvasBox(targetClip, localT, dims.width, dims.height);
-    const tf = evaluateKeyframes(targetClip, localT);
+    const box = getClipCanvasBox(
+      targetClip,
+      localT,
+      dims.width,
+      dims.height,
+      tracks,
+      groups,
+      playhead
+    );
+    const tf = evaluateClipEffectiveTransform(
+      targetClip,
+      localT,
+      playhead,
+      tracks,
+      groups
+    );
 
     e.currentTarget.setPointerCapture(e.pointerId);
     setCanvasDrag({
@@ -445,6 +642,8 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       playhead,
       activeClipsBottomToTop: activeVisualClips,
       selectedClipId: selectedClip?.id ?? null,
+      tracks,
+      groups,
     });
     if (!hit) return;
     const target = clips.find((c) => c.id === hit.clipId);
@@ -466,6 +665,80 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     });
   };
 
+  const blurTargetClip = useMemo(() => {
+    if (selectedClip && selectedClip.kind !== 'audio') return selectedClip;
+    return activeVisualClips[activeVisualClips.length - 1] ?? null;
+  }, [selectedClip, activeVisualClips]);
+
+  const activeBlurRegion: BlurRegionConfig | null = blurTargetClip?.blurRegion?.enabled
+    ? blurTargetClip.blurRegion
+    : null;
+
+  const handleToggleBlurTool = () => {
+    if (!blurTargetClip || !onUpdateClip) return;
+    if (blurTargetClip.id !== selectedClip?.id) {
+      onSelectClip(blurTargetClip.id);
+    }
+    const currentlyEnabled = Boolean(blurTargetClip.blurRegion?.enabled);
+    if (!currentlyEnabled) {
+      onUpdateClip(blurTargetClip.id, (prev) => ({
+        ...prev,
+        blurRegion: prev.blurRegion
+          ? { ...prev.blurRegion, enabled: true }
+          : { ...DEFAULT_BLUR_REGION, enabled: true },
+      }));
+      setBlurEditActive(true);
+    } else {
+      setBlurEditActive((v) => !v);
+    }
+  };
+
+  const startBlurOverlayDrag = (
+    e: React.PointerEvent<HTMLElement>,
+    handle: BlurRegionDragHandle
+  ) => {
+    if (!blurTargetClip || !activeBlurRegion || isPlaying) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setBlurDrag({
+      clipId: blurTargetClip.id,
+      handle,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origRegion: activeBlurRegion,
+      preDragClips: clips,
+      didMutate: false,
+    });
+  };
+
+  const moveBlurOverlayDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (!blurDrag || !frameBoxRef.current || !onUpdateClip) return;
+    e.stopPropagation();
+    const rect = frameBoxRef.current.getBoundingClientRect();
+    const dxNorm = (e.clientX - blurDrag.startClientX) / Math.max(1, rect.width);
+    const dyNorm = (e.clientY - blurDrag.startClientY) / Math.max(1, rect.height);
+    const nextRegion = resizeBlurRegionFromHandle(
+      blurDrag.origRegion,
+      blurDrag.handle,
+      dxNorm,
+      dyNorm
+    );
+
+    setBlurDrag((prev) => (prev ? { ...prev, didMutate: true } : null));
+    onUpdateClip(blurDrag.clipId, (prev) => ({
+      ...prev,
+      blurRegion: nextRegion,
+    }));
+  };
+
+  const endBlurOverlayDrag = () => {
+    if (blurDrag?.didMutate && onCommitClipHistory) {
+      onCommitClipHistory(blurDrag.preDragClips);
+    }
+    setBlurDrag(null);
+  };
+
   const cyclePlaybackRate = () => {
     const idx = SHUTTLE_RATES.indexOf(playbackRate as (typeof SHUTTLE_RATES)[number]);
     const next = SHUTTLE_RATES[(idx + 1) % SHUTTLE_RATES.length];
@@ -483,6 +756,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       {/* Canvas Viewport */}
       <div className="flex-1 min-h-0 flex items-center justify-center p-2 sm:p-4 relative overflow-hidden">
         <div
+          ref={frameBoxRef}
           className="relative max-w-full max-h-full flex items-center justify-center rounded-lg overflow-hidden border border-white/10 bg-black shadow-2xl"
           style={{
             aspectRatio: `${dims.width} / ${dims.height}`,
@@ -507,6 +781,66 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             }`}
           />
 
+          {/* Selective Live Region Blur Line-Covered Selector Overlay */}
+          {!isPlaying && !eyedropperActive && blurEditActive && activeBlurRegion && blurTargetClip && (
+            <div
+              data-testid="preview-blur-region-box"
+              onPointerDown={(e) => startBlurOverlayDrag(e, 'move')}
+              onPointerMove={moveBlurOverlayDrag}
+              onPointerUp={endBlurOverlayDrag}
+              onPointerCancel={endBlurOverlayDrag}
+              style={{
+                left: `${(activeBlurRegion.x - activeBlurRegion.width * 0.5) * 100}%`,
+                top: `${(activeBlurRegion.y - activeBlurRegion.height * 0.5) * 100}%`,
+                width: `${activeBlurRegion.width * 100}%`,
+                height: `${activeBlurRegion.height * 100}%`,
+                borderRadius: activeBlurRegion.shape === 'ellipse' ? '9999px' : '4px',
+              }}
+              className="absolute z-20 border-2 border-dashed border-cyan-400 shadow-[0_0_0_1px_rgba(0,0,0,0.65),inset_0_0_0_1px_rgba(255,255,255,0.2)] cursor-move touch-none"
+            >
+              {activeBlurRegion.feather > 4 && (
+                <div
+                  data-testid="blur-feather-guide"
+                  style={{
+                    inset: `${((activeBlurRegion.feather / 100) * 22).toFixed(1)}%`,
+                    borderRadius: activeBlurRegion.shape === 'ellipse' ? '9999px' : '4px',
+                  }}
+                  className="absolute border border-dashed border-cyan-200/65 pointer-events-none"
+                />
+              )}
+              <span
+                data-testid="preview-blur-region-badge"
+                className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-cyan-500 text-[9px] font-mono-tabular font-bold text-slate-950 whitespace-nowrap pointer-events-none shadow"
+              >
+                {getBlurTypeMeta(activeBlurRegion.blurType).shortLabel} · {activeBlurRegion.intensity}% · F{activeBlurRegion.feather}%
+              </span>
+              {(
+                [
+                  { h: 'nw', cls: '-top-1.5 -left-1.5 cursor-nwse-resize' },
+                  { h: 'n', cls: '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+                  { h: 'ne', cls: '-top-1.5 -right-1.5 cursor-nesw-resize' },
+                  { h: 'e', cls: 'top-1/2 -translate-y-1/2 -right-1.5 cursor-ew-resize' },
+                  { h: 'se', cls: '-bottom-1.5 -right-1.5 cursor-nwse-resize' },
+                  { h: 's', cls: '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+                  { h: 'sw', cls: '-bottom-1.5 -left-1.5 cursor-nesw-resize' },
+                  { h: 'w', cls: 'top-1/2 -translate-y-1/2 -left-1.5 cursor-ew-resize' },
+                ] as { h: BlurRegionDragHandle; cls: string }[]
+              ).map(({ h, cls }) => (
+                <button
+                  key={h}
+                  type="button"
+                  aria-label={`Resize blur ${h}`}
+                  data-testid={`blur-handle-${h}`}
+                  onPointerDown={(e) => startBlurOverlayDrag(e, h)}
+                  onPointerMove={moveBlurOverlayDrag}
+                  onPointerUp={endBlurOverlayDrag}
+                  onPointerCancel={endBlurOverlayDrag}
+                  className={`absolute w-3 h-3 rounded-sm bg-cyan-300 border border-slate-950 shadow touch-none ${cls}`}
+                />
+              ))}
+            </div>
+          )}
+
           {eyedropperActive && (
             <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-2 rounded-lg bg-zinc-950/90 border border-emerald-400/60 px-2.5 py-1 text-[11px] font-medium text-emerald-200 shadow-lg">
               <Pipette className="w-3.5 h-3.5 text-emerald-400" />
@@ -529,11 +863,131 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
         </div>
       </div>
 
+      {/* Selective Blur Inline Control Strip */}
+      {!isPlaying && !eyedropperActive && blurEditActive && activeBlurRegion && blurTargetClip && onUpdateClip && (
+        <div
+          data-testid="preview-blur-toolbar"
+          className="shrink-0 border-t border-cyan-500/25 bg-[#08101C] px-2.5 py-1.5 flex flex-wrap sm:flex-nowrap items-center justify-center gap-x-2.5 gap-y-1.5 text-[11px] text-slate-200 sm:overflow-x-auto no-scrollbar"
+        >
+          <span className="hidden sm:flex items-center gap-1.5 font-semibold text-cyan-300 shrink-0">
+            <Droplets className="w-3.5 h-3.5" /> Region Blur
+          </span>
+          <label className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[10px] text-slate-400">Type</span>
+            <select
+              data-testid="preview-blur-type-select"
+              aria-label="Blur Type"
+              value={resolveBlurType(activeBlurRegion.blurType)}
+              onChange={(e) => {
+                const blurType = e.target.value as BlurType;
+                onUpdateClip(blurTargetClip.id, (prev) => ({
+                  ...prev,
+                  blurRegion: {
+                    ...(prev.blurRegion ?? DEFAULT_BLUR_REGION),
+                    enabled: true,
+                    blurType,
+                  },
+                }));
+              }}
+              className="px-2 py-0.5 rounded border border-white/15 bg-slate-900/90 text-[10px] font-medium text-cyan-100 focus:outline-none focus:border-cyan-400"
+            >
+              {BLUR_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[10px] text-slate-400">Strength</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={activeBlurRegion.intensity}
+              aria-label="Blur Region Strength"
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                onUpdateClip(blurTargetClip.id, (prev) => ({
+                  ...prev,
+                  blurRegion: { ...(prev.blurRegion ?? DEFAULT_BLUR_REGION), enabled: true, intensity: val },
+                }));
+              }}
+              className="w-16 sm:w-20 studio-slider"
+            />
+            <span className="font-mono-tabular text-[10px] text-cyan-200 w-7">
+              {activeBlurRegion.intensity}%
+            </span>
+          </label>
+          <label className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[10px] text-slate-400">Feather</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              data-testid="preview-blur-feather-slider"
+              value={activeBlurRegion.feather}
+              aria-label="Blur Region Feather"
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                onUpdateClip(blurTargetClip.id, (prev) => ({
+                  ...prev,
+                  blurRegion: { ...(prev.blurRegion ?? DEFAULT_BLUR_REGION), enabled: true, feather: val },
+                }));
+              }}
+              className="w-16 sm:w-20 studio-slider"
+            />
+            <span
+              data-testid="preview-blur-feather-value"
+              className="font-mono-tabular text-[10px] text-cyan-200 w-7"
+            >
+              {activeBlurRegion.feather}%
+            </span>
+          </label>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateClip(blurTargetClip.id, (prev) => ({
+                ...prev,
+                blurRegion: {
+                  ...(prev.blurRegion ?? DEFAULT_BLUR_REGION),
+                  enabled: true,
+                  shape: activeBlurRegion.shape === 'rect' ? 'ellipse' : 'rect',
+                },
+              }))
+            }
+            className="px-2 py-0.5 rounded border border-white/15 bg-white/5 hover:bg-white/10 text-[10px] font-medium shrink-0"
+          >
+            Shape: {activeBlurRegion.shape === 'ellipse' ? 'Oval' : 'Rect'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onUpdateClip(blurTargetClip.id, (prev) => ({
+                ...prev,
+                blurRegion: { ...(prev.blurRegion ?? DEFAULT_BLUR_REGION), enabled: false },
+              }));
+              setBlurEditActive(false);
+            }}
+            className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 text-[10px] font-semibold shrink-0"
+          >
+            Off
+          </button>
+          <button
+            type="button"
+            onClick={() => setBlurEditActive(false)}
+            className="px-2 py-0.5 rounded bg-cyan-500 text-slate-950 font-semibold text-[10px] shrink-0"
+          >
+            Done
+          </button>
+        </div>
+      )}
+
       {/* Compact 2026 Quick Transform & Gizmo Bar (cleanly below video frame so it never covers subtitles) */}
       {!isPlaying && !eyedropperActive && selectedClip && isSelectedVisualActive && (
         <div
           data-testid="preview-quick-transform"
-          className="shrink-0 border-t border-white/5 bg-[#0A0C11] px-2.5 py-1 flex items-center justify-center gap-1.5 text-[10px] font-mono-tabular text-zinc-200 overflow-x-auto no-scrollbar"
+          className="shrink-0 border-t border-white/5 bg-[#0A0C11] px-2.5 py-1 flex items-center justify-start sm:justify-center gap-1.5 text-[10px] font-mono-tabular text-zinc-200 overflow-x-auto no-scrollbar"
         >
           <span
             data-testid="preview-transform-telemetry"
@@ -689,6 +1143,25 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
 
         {/* Right Stage Toggles */}
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="preview-blur-btn"
+            onClick={handleToggleBlurTool}
+            disabled={!blurTargetClip || !onUpdateClip}
+            aria-label="Blur Screen Region"
+            aria-pressed={blurEditActive || Boolean(activeBlurRegion)}
+            title="Blur Part of Screen (draw & adjust outline box)"
+            className={`min-h-[38px] min-w-[36px] sm:min-h-[34px] sm:px-2 flex items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
+              blurEditActive
+                ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/55'
+                : activeBlurRegion
+                ? 'bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
+                : 'text-zinc-200 hover:bg-white/10'
+            }`}
+          >
+            <Droplets className="w-4 h-4 text-cyan-400" />
+            <span className="hidden md:inline">Blur</span>
+          </button>
           <button
             type="button"
             onClick={onSplitAtPlayhead}

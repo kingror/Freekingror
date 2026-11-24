@@ -81,12 +81,10 @@ input[type='range'].studio-slider:focus-visible::-webkit-slider-thumb {
 
 @keyframes rornLogoFloat {
   0%, 100% {
-    transform: translateY(0px) scale(1);
-    filter: drop-shadow(0 0 14px rgba(56, 189, 248, 0.35));
+    transform: translate3d(0, 0, 0) scale(1);
   }
   50% {
-    transform: translateY(-4px) scale(1.03);
-    filter: drop-shadow(0 0 24px rgba(99, 102, 241, 0.5));
+    transform: translate3d(0, -4px, 0) scale(1.025);
   }
 }
 
@@ -111,12 +109,85 @@ input[type='range'].studio-slider:focus-visible::-webkit-slider-thumb {
   }
 }
 
+@keyframes rornSplashReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes rornSplashSweep {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(200%, 0, 0);
+  }
+}
+
+@keyframes rornApertureCCW {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes rornWavePulse {
+  0%, 100% {
+    transform: scaleY(0.42);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes rornHorizonGlow {
+  0%, 100% {
+    opacity: 0.65;
+    transform: scaleX(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleX(1.03);
+  }
+}
+
 .rorn-logo-cool {
-  animation: rornLogoFloat 3.2s ease-in-out infinite;
+  filter: drop-shadow(0 0 18px rgba(56, 189, 248, 0.35));
+  animation: rornLogoFloat 3.4s ease-in-out infinite;
+  will-change: transform;
 }
 
 .rorn-orbit-cool {
   animation: rornOrbitSpin 7s linear infinite;
+  will-change: transform;
+}
+
+.rorn-aperture-cw {
+  animation: rornOrbitSpin 18s linear infinite;
+  will-change: transform;
+}
+
+.rorn-aperture-ccw {
+  animation: rornApertureCCW 12s linear infinite;
+  will-change: transform;
+}
+
+.rorn-wave-bar {
+  animation: rornWavePulse 1.35s ease-in-out infinite;
+  transform-origin: center;
+  will-change: transform;
+}
+
+.rorn-horizon-glow {
+  animation: rornHorizonGlow 4s ease-in-out infinite;
+  will-change: transform, opacity;
 }
 
 .rorn-wordmark-cool {
@@ -127,4 +198,115 @@ input[type='range'].studio-slider:focus-visible::-webkit-slider-thumb {
   color: transparent;
   animation: rornTextShimmer 4.5s ease-in-out infinite;
 }
+
+.rorn-splash-reveal {
+  animation: rornSplashReveal 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.rorn-splash-sweep {
+  animation: rornSplashSweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+@keyframes rornOpticsBreathe {
+  0%, 100% {
+    transform: scale(1.04) rotate(0deg);
+    opacity: 0.2;
+  }
+  50% {
+    transform: scale(1.1) rotate(1.6deg);
+    opacity: 0.3;
+  }
+}
+
+@keyframes rornSplashHaloPulse {
+  0%, 100% {
+    transform: scale(0.95);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.9;
+  }
+}
+
+@keyframes rornSplashEmblemIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.86);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes rornSplashTitleIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+    letter-spacing: 0.44em;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    letter-spacing: 0.34em;
+  }
+}
+
+@keyframes rornSplashProgressIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.rorn-splash-optics-breathe {
+  animation: rornOpticsBreathe 8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.rorn-splash-halo-pulse {
+  animation: rornSplashHaloPulse 3.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.rorn-splash-emblem-in {
+  animation: rornSplashEmblemIn 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.rorn-splash-title-in {
+  animation: rornSplashTitleIn 0.44s cubic-bezier(0.16, 1, 0.3, 1) 0.04s both;
+  will-change: transform, opacity;
+}
+
+.rorn-splash-progress-in {
+  animation: rornSplashProgressIn 0.42s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rorn-logo-cool,
+  .rorn-orbit-cool,
+  .rorn-aperture-cw,
+  .rorn-aperture-ccw,
+  .rorn-wave-bar,
+  .rorn-horizon-glow,
+  .rorn-wordmark-cool,
+  .rorn-splash-reveal,
+  .rorn-splash-sweep,
+  .rorn-splash-optics-breathe,
+  .rorn-splash-halo-pulse,
+  .rorn-splash-emblem-in,
+  .rorn-splash-title-in,
+  .rorn-splash-progress-in {
+    animation: none !important;
+  }
+}
+
 

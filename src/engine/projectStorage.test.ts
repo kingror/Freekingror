@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AUTO_SAVE_INTERVAL_MS,
   captureCanvasThumbnailDataUrl,
+  clearAutoSaveSnapshots,
   computeProjectProgress,
   computeThumbnailDimensions,
   createNewBlankProjectRecord,
   createSeedDemoProject,
   deleteSavedProject,
   formatProjectDateTime,
+  loadAutoSaveSnapshots,
+  savePeriodicAutoSaveSnapshot,
   upsertSavedProject,
 } from './projectStorage';
 import { INITIAL_TRACKS } from './sampleProject';
@@ -60,4 +64,27 @@ test('computeThumbnailDimensions preserves aspect ratio within maxWidth and capt
   assert.deepEqual(computeThumbnailDimensions(240, 240, 320), { width: 240, height: 240 });
   assert.equal(captureCanvasThumbnailDataUrl(null), undefined);
 });
+
+test('30-second periodic background auto-save snapshots persist and clear cleanly', () => {
+  assert.equal(AUTO_SAVE_INTERVAL_MS, 30_000);
+  const demo = createSeedDemoProject(1_700_000_000_000);
+  const snaps = savePeriodicAutoSaveSnapshot({
+    projectId: demo.id,
+    title: demo.title,
+    aspectRatio: demo.aspectRatio,
+    tracks: demo.tracks,
+    clips: demo.clips,
+    markers: demo.markers,
+    playhead: demo.playhead,
+    savedAt: 1_700_000_030_000,
+    reason: 'periodic-30s',
+  });
+  assert.equal(snaps.length, 1);
+  assert.equal(snaps[0].reason, 'periodic-30s');
+  assert.equal(snaps[0].projectId, demo.id);
+  // In Node without window.localStorage, loadAutoSaveSnapshots degrades cleanly to empty array
+  assert.deepEqual(loadAutoSaveSnapshots(demo.id), []);
+  assert.deepEqual(clearAutoSaveSnapshots(demo.id), []);
+});
+
 

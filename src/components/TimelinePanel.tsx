@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
@@ -30,6 +31,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type {
+  ClipGroup,
   InsertPlacement,
   MediaAsset,
   TimelineClip,
@@ -46,13 +48,20 @@ import {
   clampClipFadeEdit,
   clampTrimEdit,
   clampWaveformVerticalZoom,
+  classifyMultiFingerTapGesture,
+  classifyWaveformSampleLevel,
+  computeAudioTrackRowHeightPx,
+  computeFollowPlayheadScrollLeft,
   computeGridAwareSnapResult,
+  computePinchZoomPxPerSec,
   computeTimelinePanOffset,
   computeTimelineWheelDelta,
-  computeWaveformBarHeightPct,
+  computeWaveformDetailBarHeightPct,
+  computeZoomAnchoredScrollLeft,
   extractBeatMarkerTimes,
   findTimelineClipSeams,
   formatShortTime,
+  formatWaveformGainDbLabel,
   getClipFadeDurations,
   getTimelineGridStep,
   getTrackDeletionSummary,
@@ -74,6 +83,7 @@ import { AudioMixerOverlay } from './AudioMixerOverlay';
 interface TimelinePanelProps {
   tracks: TimelineTrack[];
   clips: TimelineClip[];
+  groups?: ClipGroup[];
   assets: MediaAsset[];
   markers: TimelineMarker[];
   selectedClipId: string | null;
@@ -142,6 +152,8 @@ interface TimelinePanelProps {
   onAddAudioTrack?: () => void;
   onAddTrack?: (kind: 'video' | 'audio') => void;
   onResetMix?: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 const TRACK_COLORS: Record<string, string> = {
@@ -154,6 +166,7 @@ const TRACK_COLORS: Record<string, string> = {
 export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   tracks,
   clips,
+  groups = [],
   assets,
   markers,
   selectedClipId,
@@ -209,6 +222,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onAddAudioTrack,
   onAddTrack,
   onResetMix,
+  onUndo,
+  onRedo,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const rulerScrollRef = useRef<HTMLDivElement>(null);
@@ -223,8 +238,41 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     ctrlOrMeta: boolean;
   } | null>(null);
   const touchLongPressTimerRef = useRef<number | null>(null);
+  const touchGestureRef = useRef<{
+    startTime: number;
+    maxTouches: number;
+    initialPinchDist: number | null;
+    initialZoom: number;
+    isPinching: boolean;
+    maxMovementPx: number;
+    startPoints: Record<number, { x: number; y: number }>;
+  } | null>(null);
+  const [gestureFeedback, setGestureFeedback] = useState<string | null>(null);
+  const gestureTimerRef = useRef<number | null>(null);
   const trackRowHeight = 38;
   const [waveformZoom, setWaveformZoom] = useState(1);
+  const [waveformPopoverOpen, setWaveformPopoverOpen] = useState(false);
+  const [waveformSilenceDetail, setWaveformSilenceDetail] = useState(true);
+  const [waveformPopoverPos, setWaveformPopoverPos] = useState<{ top: number; left: number }>({
+    top: 0,
+    left: 0,
+  });
+  const waveformControlRef = useRef<HTMLDivElement | null>(null);
+  const waveformPopoverRef = useRef<HTMLDivElement | null>(null);
+  const getTrackRowHeight = (track: TimelineTrack) =>
+    computeAudioTrackRowHeightPx(track.type, waveformZoom, trackRowHeight);
+  const totalTracksHeightPx = tracks.reduce(
+    (sum, t) => sum + computeAudioTrackRowHeightPx(t.type, waveformZoom, trackRowHeight),
+    0
+  );
+  const resolveTrackIndexAtY = (yPx: number) => {
+    let acc = 0;
+    for (let i = 0; i < tracks.length; i++) {
+      acc += computeAudioTrackRowHeightPx(tracks[i].type, waveformZoom, trackRowHeight);
+      if (yPx < acc) return i;
+    }
+    return Math.max(0, tracks.length - 1);
+  };
   const [pendingDeleteTrack, setPendingDeleteTrack] = useState<TimelineTrack | null>(null);
   const [lassoMode, setLassoMode] = useState(false);
   const [panMode, setPanMode] = useState(false);
@@ -236,10 +284,173 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     moved: boolean;
   } | null>(null);
 
+  const showGestureBadge = (label: string) => {
+    setGestureFeedback(label);
+    if (gestureTimerRef.current !== null) {
+      window.clearTimeout(gestureTimerRef.current);
+    }
+    gestureTimerRef.current = window.setTimeout(() => {
+      setGestureFeedback(null);
+      gestureTimerRef.current = null;
+    }, 950);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (gestureTimerRef.current !== null) {
+        window.clearTimeout(gestureTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!waveformPopoverOpen) return;
+    const syncPos = () => {
+      const anchor = waveformControlRef.current;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const popWidth = 280;
+      const popHeight = 205;
+      const left = Math.max(8, Math.min(window.innerWidth - popWidth - 8, rect.right - popWidth));
+      const preferBelow = rect.bottom + 6 + popHeight <= window.innerHeight - 8;
+      const top = preferBelow
+        ? rect.bottom + 6
+        : Math.max(8, rect.top - popHeight - 6);
+      setWaveformPopoverPos({ top, left });
+    };
+    syncPos();
+    const handleOutside = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (
+        waveformControlRef.current &&
+        !waveformControlRef.current.contains(target) &&
+        (!waveformPopoverRef.current || !waveformPopoverRef.current.contains(target))
+      ) {
+        setWaveformPopoverOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setWaveformPopoverOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', syncPos);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', syncPos);
+    };
+  }, [waveformPopoverOpen]);
+
+  const handleViewportTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const count = e.touches.length;
+    if (count >= 2) {
+      clearTouchLongPress();
+      touchTapRef.current = null;
+    }
+    const existing = touchGestureRef.current;
+    const points: Record<number, { x: number; y: number }> = existing ? { ...existing.startPoints } : {};
+    for (let i = 0; i < e.touches.length; i++) {
+      const t = e.touches[i];
+      if (!points[t.identifier]) {
+        points[t.identifier] = { x: t.clientX, y: t.clientY };
+      }
+    }
+    const pinchDist =
+      count >= 2
+        ? Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          )
+        : existing?.initialPinchDist ?? null;
+
+    touchGestureRef.current = {
+      startTime: existing?.startTime ?? Date.now(),
+      maxTouches: Math.max(existing?.maxTouches ?? 0, count),
+      initialPinchDist: existing?.initialPinchDist ?? pinchDist,
+      initialZoom: existing?.initialZoom ?? zoomPxPerSec,
+      isPinching: existing?.isPinching ?? false,
+      maxMovementPx: existing?.maxMovementPx ?? 0,
+      startPoints: points,
+    };
+  };
+
+  const handleViewportTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const g = touchGestureRef.current;
+    if (!g) return;
+
+    for (let i = 0; i < e.touches.length; i++) {
+      const t = e.touches[i];
+      const orig = g.startPoints[t.identifier];
+      if (orig) {
+        const dist = Math.hypot(t.clientX - orig.x, t.clientY - orig.y);
+        if (dist > g.maxMovementPx) {
+          g.maxMovementPx = dist;
+        }
+      }
+    }
+
+    if (e.touches.length >= 2 && g.initialPinchDist && g.initialPinchDist > 8) {
+      const currDist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      if (g.isPinching || Math.abs(currDist - g.initialPinchDist) > 10) {
+        g.isPinching = true;
+        const nextZoom = computePinchZoomPxPerSec(
+          g.initialZoom,
+          g.initialPinchDist,
+          currDist
+        );
+        if (nextZoom !== zoomPxPerSec) {
+          onZoomChange(nextZoom);
+        }
+      }
+    }
+  };
+
+  const handleViewportTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const g = touchGestureRef.current;
+    if (!g) return;
+    if (e.touches.length === 0) {
+      if (!g.isPinching && g.maxTouches >= 2) {
+        const action = classifyMultiFingerTapGesture({
+          maxTouches: g.maxTouches,
+          durationMs: Date.now() - g.startTime,
+          maxMovementPx: g.maxMovementPx,
+        });
+        if (action === 'undo' && onUndo) {
+          onUndo();
+          showGestureBadge('2-Finger Undo');
+        } else if (action === 'redo' && onRedo) {
+          onRedo();
+          showGestureBadge('3-Finger Redo');
+        }
+      }
+      touchGestureRef.current = null;
+    }
+  };
+
   const clearTouchLongPress = () => {
     if (touchLongPressTimerRef.current !== null) {
       window.clearTimeout(touchLongPressTimerRef.current);
       touchLongPressTimerRef.current = null;
+    }
+  };
+
+  const prevZoomRef = useRef(zoomPxPerSec);
+  const prevPlayheadRef = useRef(playhead);
+
+  const syncHorizontalScroll = (targetLeft: number) => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+    const clamped = Math.max(0, Math.min(maxScroll, targetLeft));
+    scroller.scrollLeft = clamped;
+    if (rulerScrollRef.current) {
+      rulerScrollRef.current.scrollLeft = clamped;
     }
   };
 
@@ -314,6 +525,43 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const timelineSpan = Math.max(20, totalDuration + 6);
   const timelineWidthPx = Math.round(timelineSpan * zoomPxPerSec);
   const gridStepSec = getTimelineGridStep(zoomPxPerSec);
+
+  // Keep clip lanes and ruler horizontally anchored to playhead / viewport center across zoom changes
+  useLayoutEffect(() => {
+    const prevZoom = prevZoomRef.current;
+    prevZoomRef.current = zoomPxPerSec;
+    if (prevZoom === zoomPxPerSec) return;
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const nextScrollLeft = computeZoomAnchoredScrollLeft({
+      prevZoom,
+      nextZoom: zoomPxPerSec,
+      playhead,
+      currentScrollLeft: scroller.scrollLeft,
+      viewportWidth: scroller.clientWidth,
+      nextContentWidth: Math.max(scroller.clientWidth, timelineWidthPx),
+    });
+    syncHorizontalScroll(nextScrollLeft);
+  }, [zoomPxPerSec, timelineWidthPx, playhead]);
+
+  // Synchronize clip lanes horizontally whenever playhead moves outside visible bounds
+  useEffect(() => {
+    const prevPlayhead = prevPlayheadRef.current;
+    prevPlayheadRef.current = playhead;
+    if (Math.abs(playhead - prevPlayhead) < 1e-4) return;
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const nextLeft = computeFollowPlayheadScrollLeft({
+      playhead,
+      zoomPxPerSec,
+      currentScrollLeft: scroller.scrollLeft,
+      viewportWidth: scroller.clientWidth,
+      contentWidth: Math.max(scroller.clientWidth, timelineWidthPx),
+    });
+    if (Math.abs(nextLeft - scroller.scrollLeft) >= 1) {
+      syncHorizontalScroll(nextLeft);
+    }
+  }, [playhead, zoomPxPerSec, timelineWidthPx]);
 
   const tickStep = zoomPxPerSec >= 75 ? 1 : zoomPxPerSec >= 40 ? 2 : 5;
   const rulerTicks: number[] = [];
@@ -410,11 +658,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       hasVerticalOverflow,
     });
     if (scrollLeftDelta !== 0) {
-      const nextLeft = Math.max(0, scroller.scrollLeft + scrollLeftDelta);
-      scroller.scrollLeft = nextLeft;
-      if (rulerScrollRef.current) {
-        rulerScrollRef.current.scrollLeft = nextLeft;
-      }
+      syncHorizontalScroll(scroller.scrollLeft + scrollLeftDelta);
     }
     if (scrollTopDelta !== 0 && hasVerticalOverflow) {
       vp.scrollTop = Math.max(0, vp.scrollTop + scrollTopDelta);
@@ -765,7 +1009,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     const el = lanesRef.current;
     if (!el) return { x: 0, y: 0 };
     const rect = el.getBoundingClientRect();
-    const maxH = Math.max(trackRowHeight, tracks.length * trackRowHeight);
+    const maxH = Math.max(trackRowHeight, totalTracksHeightPx);
     return {
       x: Math.max(0, Math.min(timelineWidthPx, clientX - rect.left)),
       y: Math.max(0, Math.min(maxH, clientY - rect.top)),
@@ -817,11 +1061,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       const tEnd = Math.max(nextState.startX, nextState.currX) / zoomPxPerSec;
       const minTrackIdx = Math.max(
         0,
-        Math.floor(Math.min(nextState.startY, nextState.currY) / trackRowHeight)
+        resolveTrackIndexAtY(Math.min(nextState.startY, nextState.currY))
       );
       const maxTrackIdx = Math.min(
         Math.max(0, tracks.length - 1),
-        Math.floor(Math.max(nextState.startY, nextState.currY) / trackRowHeight)
+        resolveTrackIndexAtY(Math.max(nextState.startY, nextState.currY))
       );
       const hits = findClipsInLassoRect(clips, tracks, {
         startTime: tStart,
@@ -1262,9 +1506,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
           {/* Audio Waveform Vertical Zoom */}
           <div
+            ref={waveformControlRef}
             data-testid="waveform-zoom-control"
-            title="Audio Waveform Vertical Zoom (boost peaks to inspect loudness & silence)"
-            className="flex items-center gap-0.5 rounded-md border border-emerald-500/25 bg-emerald-500/5 px-0.5 sm:px-1"
+            className="relative flex items-center gap-0.5 rounded-md border border-emerald-500/25 bg-emerald-500/5 px-0.5 sm:px-1"
           >
             <AudioWaveform className="w-3 h-3 text-emerald-400 ml-0.5 shrink-0" />
             <button
@@ -1280,12 +1524,21 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             >
               -
             </button>
-            <span
+            <button
+              type="button"
               data-testid="waveform-zoom-readout"
-              className="text-[10px] sm:text-[11px] font-mono-tabular text-emerald-200 w-8 text-center"
+              onClick={() => setWaveformPopoverOpen((v) => !v)}
+              aria-label="Waveform Vertical Zoom"
+              aria-expanded={waveformPopoverOpen}
+              aria-haspopup="dialog"
+              className={`min-h-[28px] px-1 rounded text-[10px] sm:text-[11px] font-mono-tabular transition-colors ${
+                waveformPopoverOpen || waveformZoom > 1
+                  ? 'text-emerald-100 bg-emerald-500/20'
+                  : 'text-emerald-200 hover:bg-emerald-500/15'
+              }`}
             >
               {waveformZoom.toFixed(1)}x
-            </span>
+            </button>
             <button
               type="button"
               data-testid="waveform-zoom-in"
@@ -1294,11 +1547,106 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               }
               disabled={waveformZoom >= MAX_WAVEFORM_ZOOM}
               aria-label="Increase Audio Waveform Vertical Zoom"
-              title="Amplify Waveform Peaks"
+              title="Amplify Waveform Peaks & Reveal Quiet Detail"
               className="min-h-[28px] min-w-[22px] flex items-center justify-center text-xs font-bold text-emerald-200 hover:text-white disabled:opacity-30"
             >
               +
             </button>
+
+            {waveformPopoverOpen &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={waveformPopoverRef}
+                  role="dialog"
+                  aria-label="Audio Waveform Vertical Zoom Controls"
+                  data-testid="waveform-zoom-popover"
+                  style={{ top: `${waveformPopoverPos.top}px`, left: `${waveformPopoverPos.left}px` }}
+                  className="fixed z-[120] w-[280px] rounded-xl border border-emerald-500/35 bg-[#0D121B]/95 p-3 shadow-[0_18px_48px_rgba(0,0,0,0.8)] backdrop-blur-xl text-left"
+                >
+                  <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                    <span className="text-[11px] font-semibold text-emerald-200 flex items-center gap-1.5 whitespace-nowrap">
+                      <AudioWaveform className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      Waveform Zoom
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        data-testid="waveform-gain-db-label"
+                        className="text-[10px] font-mono-tabular text-cyan-300 bg-cyan-500/10 border border-cyan-400/25 rounded px-1.5 py-0.5 whitespace-nowrap"
+                      >
+                        {formatWaveformGainDbLabel(waveformZoom)}
+                      </span>
+                      {waveformZoom !== 1 && (
+                        <button
+                          type="button"
+                          data-testid="waveform-zoom-reset"
+                          onClick={() => setWaveformZoom(1)}
+                          className="text-[10px] font-medium text-zinc-300 hover:text-white underline underline-offset-2 whitespace-nowrap"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <span className="text-[10px] font-mono-tabular text-zinc-400">0.5x</span>
+                    <input
+                      type="range"
+                      data-testid="waveform-zoom-slider"
+                      aria-label="Audio Waveform Vertical Zoom Scale"
+                      min={MIN_WAVEFORM_ZOOM}
+                      max={MAX_WAVEFORM_ZOOM}
+                      step={0.1}
+                      value={waveformZoom}
+                      onChange={(e) =>
+                        setWaveformZoom(clampWaveformVerticalZoom(Number(e.target.value)))
+                      }
+                      className="flex-1 studio-slider"
+                    />
+                    <span className="text-[10px] font-mono-tabular text-zinc-400">4.0x</span>
+                  </div>
+
+                  <div className="mt-2 grid grid-cols-5 gap-1">
+                    {[0.5, 1, 2, 3, 4].map((preset) => {
+                      const active = Math.abs(waveformZoom - preset) < 0.05;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          data-testid={`waveform-preset-${preset}`}
+                          onClick={() => setWaveformZoom(preset)}
+                          className={`py-1 rounded text-[10px] font-mono-tabular font-semibold transition-colors ${
+                            active
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-white/5 text-zinc-300 hover:bg-white/10'
+                          }`}
+                        >
+                          {preset}x
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="waveform-silence-detail-toggle"
+                    aria-pressed={waveformSilenceDetail}
+                    onClick={() => setWaveformSilenceDetail((v) => !v)}
+                    className={`mt-2.5 w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] border transition-colors ${
+                      waveformSilenceDetail
+                        ? 'border-cyan-400/40 bg-cyan-500/10 text-cyan-200'
+                        : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <span className="font-medium">Quiet &amp; Silence Detail</span>
+                    <span className="text-[10px] font-mono-tabular font-semibold">
+                      {waveformSilenceDetail ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                </div>,
+                document.body
+              )}
           </div>
 
           <div className="flex items-center gap-0.5 rounded-md border border-white/10 bg-[#0B0D12] px-0.5 sm:px-1">
@@ -1358,7 +1706,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         </div>
 
         {/* Sticky Time Ruler (Horizontally synced with Lanes) */}
-        <div ref={rulerScrollRef} className="flex-1 min-w-0 overflow-hidden bg-[#11141C]">
+        <div
+          ref={rulerScrollRef}
+          onWheel={handleTimelineWheel}
+          data-testid="timeline-ruler-scroller"
+          className="flex-1 min-w-0 overflow-hidden bg-[#11141C]"
+        >
           <div
             onPointerDown={handleRulerPointerDown}
             onPointerMove={handleRulerPointerMove}
@@ -1433,27 +1786,50 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       <div
         ref={tracksViewportRef}
         onWheel={handleTimelineWheel}
+        onTouchStart={handleViewportTouchStart}
+        onTouchMove={handleViewportTouchMove}
+        onTouchEnd={handleViewportTouchEnd}
+        onTouchCancel={() => {
+          touchGestureRef.current = null;
+        }}
         data-testid="timeline-tracks-viewport"
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain studio-scroll"
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain studio-scroll relative"
       >
+        {gestureFeedback && (
+          <div
+            data-testid="timeline-gesture-toast"
+            className="sticky top-1.5 left-1/2 -translate-x-1/2 z-40 w-max mx-auto px-2.5 py-1 rounded-md bg-cyan-500/90 text-slate-950 text-[10px] font-bold shadow-lg pointer-events-none"
+          >
+            {gestureFeedback}
+          </div>
+        )}
         <div className="flex min-h-full items-stretch">
           {/* Track Left Headers */}
           <div className="w-[144px] sm:w-[214px] shrink-0 border-r border-white/10 bg-[#0E1117] flex flex-col divide-y divide-white/5">
             {tracks.map((tr) => {
               const isIsolated = isTrackIsolatedUnlocked(tracks, tr.id);
               const allowDelete = canDeleteTrack(tracks);
+              const trackKfCount = tr.keyframes?.length ?? 0;
               return (
                 <div
                   key={tr.id}
                   data-testid={`track-header-${tr.id}`}
-                  style={{ height: `${trackRowHeight}px` }}
-                  className="px-1 sm:px-2 flex items-center justify-between gap-1 shrink-0"
+                  style={{ height: `${getTrackRowHeight(tr)}px` }}
+                  className="px-1 sm:px-2 flex items-center justify-between gap-1 shrink-0 transition-[height] duration-150 ease-out"
                 >
                   <div className="min-w-[20px] flex items-center gap-1 truncate">
                     <span className="text-[11px] font-medium text-zinc-200 truncate">
                       <span className="sm:hidden font-mono-tabular">{tr.label.split(' ')[0]}</span>
                       <span className="hidden sm:inline">{tr.label}</span>
                     </span>
+                    {trackKfCount > 0 && (
+                      <span
+                        title={`${trackKfCount} Track Composition Keyframes`}
+                        className="text-[9px] font-mono-tabular text-cyan-300 shrink-0"
+                      >
+                        ◆{trackKfCount}
+                      </span>
+                    )}
                     {(tr.type === 'audio' || getTrackVolumePct(tr) !== 100) && (
                       <span
                         data-testid={`track-volume-badge-${tr.id}`}
@@ -1561,6 +1937,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           {/* Horizontally Scrollable Track Lanes */}
           <div
             ref={scrollRef}
+            data-testid="timeline-lanes-scroller"
             onScroll={(e) => {
               if (rulerScrollRef.current) {
                 rulerScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
@@ -1654,12 +2031,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 return (
                   <div
                     key={tr.id}
-                    style={{ height: `${trackRowHeight}px` }}
+                    style={{ height: `${getTrackRowHeight(tr)}px` }}
                     onDragOver={(e) => handleTrackDragOver(e, tr)}
                     onDrop={(e) => handleTrackDrop(e, tr)}
                     data-track-row-id={tr.id}
                     data-testid={`track-lane-${tr.id}`}
-                    className={`relative transition-colors ${
+                    className={`relative transition-[background-color,height] duration-150 ease-out ${
                       tr.locked ? 'opacity-65' : ''
                     } ${
                       isDropTarget
@@ -1915,20 +2292,39 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                               <div
                                 data-testid={`clip-waveform-${clip.id}`}
                                 data-waveform-zoom={waveformZoom.toFixed(1)}
+                                data-silence-detail={waveformSilenceDetail ? 'on' : 'off'}
                                 className={`absolute inset-0 flex items-center gap-[1px] px-3 pointer-events-none transition-opacity ${
-                                  waveformZoom > 1 ? 'opacity-70' : 'opacity-45'
+                                  waveformZoom > 1 ? 'opacity-80' : 'opacity-45'
                                 }`}
                               >
+                                {waveformZoom > 1 && (
+                                  <div
+                                    aria-hidden="true"
+                                    data-testid={`clip-waveform-floor-${clip.id}`}
+                                    className="pointer-events-none absolute left-3 right-3 top-1/2 -translate-y-1/2 h-px bg-white/15"
+                                  />
+                                )}
                                 {asset.waveform.map((val, idx) => {
-                                  const heightPct = computeWaveformBarHeightPct(val, waveformZoom);
-                                  const isHot = isWaveformPeakHot(val, waveformZoom);
+                                  const heightPct = computeWaveformDetailBarHeightPct(
+                                    val,
+                                    waveformZoom,
+                                    waveformSilenceDetail
+                                  );
+                                  const level = classifyWaveformSampleLevel(val, waveformZoom);
+                                  const barColor =
+                                    level === 'hot'
+                                      ? 'bg-amber-300'
+                                      : level === 'silence'
+                                      ? 'bg-zinc-500/40'
+                                      : level === 'quiet' && waveformZoom > 1 && waveformSilenceDetail
+                                      ? 'bg-cyan-300/90'
+                                      : 'bg-emerald-300';
                                   return (
                                     <div
                                       key={idx}
+                                      data-sample-level={level}
                                       style={{ height: `${heightPct}%` }}
-                                      className={`flex-1 rounded-full min-w-[1px] ${
-                                        isHot ? 'bg-amber-300' : 'bg-emerald-300'
-                                      }`}
+                                      className={`flex-1 rounded-full min-w-[1px] ${barColor}`}
                                     />
                                   );
                                 })}
@@ -1955,24 +2351,46 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             })}
 
                             {/* Clip label & indicators */}
-                            <div className="relative z-10 px-3.5 h-full flex items-center justify-between gap-1.5 pointer-events-none">
-                              <span className="text-[11px] font-medium truncate drop-shadow-xs">
-                                {clip.emojiConfig ? `${clip.emojiConfig.emoji} ${clip.name}` : clip.name}
-                              </span>
-                              {(clip.audio.targetLufs !== undefined || clip.speed !== 1 || totalKfCount > 0) && (
-                                <div className="flex items-center gap-1.5 shrink-0 text-[10px] font-mono-tabular bg-[#090B0F]/75 px-1.5 py-0.5 rounded">
-                                  {clip.audio.targetLufs !== undefined && (
-                                    <span className="text-emerald-300">{clip.audio.targetLufs}LU</span>
-                                  )}
-                                  {clip.speed !== 1 && <span>{clip.speed}x</span>}
-                                  {totalKfCount > 0 && (
-                                    <span className="text-amber-300" title="Keyframed">
-                                      ◆{totalKfCount}
-                                    </span>
+                            {(() => {
+                              const clipGroup = groups.find((g) => g.clipIds.includes(clip.id));
+                              const hasOutgoingSeam = trackSeams.some(
+                                (s) => s.leftClipId === clip.id && s.transition.type !== 'none'
+                              );
+                              return (
+                                <div
+                                  className={`relative z-10 pl-3.5 ${
+                                    hasOutgoingSeam ? 'pr-16' : 'pr-3.5'
+                                  } h-full flex items-center justify-between gap-1.5 pointer-events-none overflow-hidden`}
+                                >
+                                  <span className="text-[11px] font-medium truncate drop-shadow-xs">
+                                    {clip.emojiConfig ? `${clip.emojiConfig.emoji} ${clip.name}` : clip.name}
+                                  </span>
+                                  {(clipGroup || clip.blurRegion?.enabled || clip.audio.targetLufs !== undefined || clip.speed !== 1 || totalKfCount > 0) && (
+                                    <div className="flex items-center gap-1 shrink-0 text-[9.5px] font-mono-tabular bg-[#090B0F]/80 px-1.5 py-0.5 rounded">
+                                      {clipGroup && (
+                                        <span className="text-violet-300" title={`Group: ${clipGroup.name}`}>
+                                          Grp
+                                        </span>
+                                      )}
+                                      {clip.blurRegion?.enabled && (
+                                        <span className="text-cyan-300" title="Selective Region Blur">
+                                          Blur
+                                        </span>
+                                      )}
+                                      {clip.audio.targetLufs !== undefined && (
+                                        <span className="text-emerald-300">{clip.audio.targetLufs}LU</span>
+                                      )}
+                                      {clip.speed !== 1 && <span>{clip.speed}x</span>}
+                                      {totalKfCount > 0 && (
+                                        <span className="text-amber-300" title="Keyframed">
+                                          ◆{totalKfCount}
+                                        </span>
+                                      )}
+                                    </div>
                                   )}
                                 </div>
-                              )}
-                            </div>
+                              );
+                            })()}
 
                             {/* Right tactile trim handle */}
                             <button

@@ -1,26 +1,136 @@
-import React from 'react';
-import { CalendarClock, Film, FileVideo, Plus, Trash2 } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  CalendarClock,
+  Download,
+  Eye,
+  Film,
+  FileVideo,
+  LayoutTemplate,
+  Plus,
+  Search,
+  Settings,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   formatProjectDateTime,
   type SavedProjectRecord,
 } from '../engine/projectStorage';
+import {
+  formatArchiveSavings,
+  type ArchivedProjectRecord,
+} from '../engine/projectArchive';
+import {
+  TEMPLATE_CATEGORIES,
+  VIDEO_PROJECT_TEMPLATES,
+  filterProjectTemplates,
+  type TemplateCategory,
+} from '../engine/projectTemplates';
 import { RornLogo } from './RornLogo';
+import { TemplatePreviewModal } from './TemplatePreviewModal';
 
 interface HomeScreenProps {
   projects: SavedProjectRecord[];
+  archivedProjects: ArchivedProjectRecord[];
   onCreateNew: () => void;
+  onCreateFromTemplate: (templateId: string, customTitle?: string) => void;
   onOpenProject: (projectId: string) => void;
   onDeleteProject: (projectId: string) => void;
+  onArchiveProject: (projectId: string) => { title: string; zipFilename: string; savingsLabel: string } | null;
+  onRestoreArchivedProject: (projectId: string) => { title: string } | null;
+  onDownloadArchivedZip: (projectId: string) => { zipFilename: string } | null;
+  onDeleteArchivedProject: (projectId: string) => void;
+  onImportArchivedZip: (file: File) => Promise<{ title: string }>;
   onOpenFormats: () => void;
+  onOpenSettings?: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   projects,
+  archivedProjects,
   onCreateNew,
+  onCreateFromTemplate,
   onOpenProject,
   onDeleteProject,
+  onArchiveProject,
+  onRestoreArchivedProject,
+  onDownloadArchivedZip,
+  onDeleteArchivedProject,
+  onImportArchivedZip,
   onOpenFormats,
+  onOpenSettings,
 }) => {
+  const [selectedCategory, setSelectedCategory] = useState<TemplateCategory>('All');
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
+  const [workspaceTab, setWorkspaceTab] = useState<'active' | 'archive'>('active');
+  const [archiveNotice, setArchiveNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const importZipInputRef = useRef<HTMLInputElement>(null);
+
+  const filteredTemplates = useMemo(
+    () =>
+      filterProjectTemplates(VIDEO_PROJECT_TEMPLATES, selectedCategory, templateSearch),
+    [selectedCategory, templateSearch]
+  );
+
+  const scrollToTemplates = () => {
+    const el = document.getElementById('project-templates-section');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleArchiveClick = (projectId: string) => {
+    const res = onArchiveProject(projectId);
+    if (res) {
+      setArchiveNotice({
+        kind: 'ok',
+        text: `Archived "${res.title}" as ${res.zipFilename} (${res.savingsLabel}).`,
+      });
+    }
+  };
+
+  const handleRestoreClick = (projectId: string) => {
+    const res = onRestoreArchivedProject(projectId);
+    if (res) {
+      setArchiveNotice({
+        kind: 'ok',
+        text: `Restored "${res.title}" from ZIP archive to your active workspace.`,
+      });
+      setWorkspaceTab('active');
+    }
+  };
+
+  const handleDownloadClick = (projectId: string) => {
+    const res = onDownloadArchivedZip(projectId);
+    if (res) {
+      setArchiveNotice({
+        kind: 'ok',
+        text: `Downloaded local backup ${res.zipFilename}.`,
+      });
+    }
+  };
+
+  const handleImportZipChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const res = await onImportArchivedZip(file);
+      setWorkspaceTab('archive');
+      setArchiveNotice({
+        kind: 'ok',
+        text: `Imported "${res.title}" into Project Archive.`,
+      });
+    } catch (err) {
+      setArchiveNotice({
+        kind: 'err',
+        text: (err as Error).message || 'Could not import project ZIP file.',
+      });
+    }
+  };
+
   return (
     <div
       data-testid="rorn-home-screen"
@@ -44,11 +154,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <button
             type="button"
             onClick={onOpenFormats}
-            className="flex items-center gap-1.5 rounded-lg border border-cyan-400/20 bg-[#101829] px-3 py-2 text-xs font-medium text-sky-100 hover:bg-[#162238] transition-colors min-h-[38px]"
+            className="flex items-center gap-1.5 rounded-lg border border-cyan-400/20 bg-[#101829] px-3 py-2 text-xs font-medium text-sky-100 hover:bg-[#162238] transition-colors min-h-[38px] whitespace-nowrap shrink-0"
           >
             <FileVideo className="w-3.5 h-3.5 text-cyan-400" />
             <span>Formats</span>
           </button>
+          {onOpenSettings && (
+            <button
+              type="button"
+              data-testid="home-settings-btn"
+              onClick={onOpenSettings}
+              aria-label="Settings & Storage Cache"
+              title="Storage & Auto-Save"
+              className="flex items-center gap-1.5 rounded-lg border border-cyan-400/20 bg-[#101829] px-3 py-2 text-xs font-medium text-sky-100 hover:bg-[#162238] transition-colors min-h-[38px] whitespace-nowrap shrink-0"
+            >
+              <Settings className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="hidden sm:inline">Settings</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -76,148 +199,585 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   data-testid="home-new-project-btn"
                   onClick={onCreateNew}
                   aria-label="+ NEW Project"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-500 px-7 py-3.5 text-sm sm:text-base font-bold tracking-wider text-slate-950 shadow-[0_8px_30px_rgba(56,189,248,0.35)] hover:brightness-110 active:scale-[0.98] transition-all min-h-[48px]"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-500 px-7 py-3.5 text-sm sm:text-base font-bold tracking-wider text-slate-950 shadow-[0_8px_30px_rgba(56,189,248,0.35)] hover:brightness-110 active:scale-[0.98] transition-all min-h-[48px] whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
                   <span>NEW</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={scrollToTemplates}
+                  data-testid="home-browse-templates-btn"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#101829] px-5 py-3.5 text-sm font-semibold text-slate-100 hover:bg-[#17233B] transition-colors min-h-[48px] whitespace-nowrap shrink-0"
+                >
+                  <LayoutTemplate className="w-4 h-4 text-cyan-300" aria-hidden="true" />
+                  <span>Templates ({VIDEO_PROJECT_TEMPLATES.length})</span>
+                </button>
+
                 <span className="text-xs text-slate-400 font-mono-tabular">
-                  {projects.length} {projects.length === 1 ? 'saved project' : 'saved projects'}
+                  {projects.length} active · {archivedProjects.length} archived
                 </span>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Recent Projects List */}
-        <section aria-labelledby="recent-projects-heading" className="flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-3">
-            <h2
-              id="recent-projects-heading"
-              className="text-base sm:text-lg font-semibold text-white tracking-tight"
-            >
-              Recent Projects
-            </h2>
-            <span className="text-xs text-slate-400">
-              Auto-saved with date, time &amp; progress
-            </span>
+        {/* Project Templates Library */}
+        <section
+          id="project-templates-section"
+          data-testid="project-templates-section"
+          aria-labelledby="project-templates-heading"
+          className="flex flex-col gap-4"
+        >
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
+            <div>
+              <h2
+                id="project-templates-heading"
+                className="text-base sm:text-lg font-semibold text-white tracking-tight"
+              >
+                Project Templates
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Preview pre-configured tracks, dummy clips, and markers before applying
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <div
+                role="tablist"
+                aria-label="Template category filter"
+                className="flex items-center gap-1 p-1 rounded-lg bg-[#0D1322] border border-white/10 overflow-x-auto no-scrollbar"
+              >
+                {TEMPLATE_CATEGORIES.map((category) => {
+                  const active = selectedCategory === category;
+                  return (
+                    <button
+                      key={category}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`template-cat-${category.toLowerCase()}`}
+                      onClick={() => setSelectedCategory(category)}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[32px] ${
+                        active
+                          ? 'bg-cyan-400 text-slate-950 font-semibold'
+                          : 'text-slate-300 hover:text-white hover:bg-white/5'
+                      }`}
+                    >
+                      {category}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="relative sm:w-52">
+                <label htmlFor="template-search-input" className="sr-only">
+                  Search templates
+                </label>
+                <Search
+                  className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  id="template-search-input"
+                  data-testid="template-search-input"
+                  type="text"
+                  value={templateSearch}
+                  onChange={(e) => setTemplateSearch(e.target.value)}
+                  placeholder="Search templates..."
+                  className="w-full min-h-[40px] rounded-lg border border-white/10 bg-[#0D1322] pl-8 pr-8 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/60"
+                />
+                {templateSearch && (
+                  <button
+                    type="button"
+                    aria-label="Clear template search"
+                    onClick={() => setTemplateSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
-          {projects.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-white/15 bg-[#0C1220] p-10 text-center">
-              <Film className="w-8 h-8 text-cyan-400/70 mx-auto mb-3" />
-              <p className="text-sm font-medium text-slate-200">No recent projects yet</p>
-              <p className="mt-1 text-xs text-slate-400">
-                Tap <strong className="text-cyan-300">+ NEW</strong> above to launch the video editor.
+          {filteredTemplates.length === 0 ? (
+            <div
+              data-testid="templates-empty-state"
+              className="rounded-xl border border-dashed border-white/15 bg-[#0C1220] p-8 text-center space-y-2"
+            >
+              <p className="text-sm font-medium text-slate-200">
+                No templates match &ldquo;{templateSearch || selectedCategory}&rdquo;
               </p>
+              <p className="text-xs text-slate-400">
+                Try another category or clear your search filter.
+              </p>
+              <button
+                type="button"
+                data-testid="templates-reset-filter-btn"
+                onClick={() => {
+                  setSelectedCategory('All');
+                  setTemplateSearch('');
+                }}
+                className="mt-2 inline-flex items-center justify-center rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-4 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 transition-colors min-h-[36px]"
+              >
+                Reset Filters
+              </button>
             </div>
           ) : (
             <div
-              data-testid="recent-projects-grid"
+              data-testid="project-templates-grid"
               className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
             >
-              {projects.map((proj) => (
-                <article
-                  key={proj.id}
-                  data-testid={`project-card-${proj.id}`}
-                  className="group relative flex flex-col overflow-hidden rounded-xl border border-white/10 bg-[#0D1322] hover:border-cyan-400/45 transition-all shadow-lg"
+              {filteredTemplates.map((tpl) => {
+                const blueprint = tpl.buildBlueprint('preview');
+                return (
+                  <article
+                    key={tpl.id}
+                    data-testid={`template-card-${tpl.id}`}
+                    className="group flex flex-col overflow-hidden rounded-xl border border-white/10 bg-[#0D1322] hover:border-cyan-400/45 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTemplateId(tpl.id)}
+                      aria-label={`Preview ${tpl.name} layout`}
+                      className="relative h-32 w-full bg-gradient-to-br from-[#0F172A] to-[#080C17] overflow-hidden border-b border-white/10 flex items-center justify-center text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                    >
+                      <Film className="w-7 h-7 text-cyan-400/35" aria-hidden="true" />
+                      <img
+                        src={tpl.thumbnailSrc}
+                        alt={`${tpl.name} template preview`}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                        className="absolute inset-0 h-full w-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent"
+                      />
+                      <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2 text-[11px] font-mono-tabular text-slate-200">
+                        <span className="truncate">
+                          {tpl.category} · {tpl.aspectRatio}
+                        </span>
+                        <span className="shrink-0 text-cyan-300">
+                          {tpl.targetDurationSec}s
+                        </span>
+                      </div>
+                    </button>
+
+                    <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <h3 className="text-sm font-semibold text-white">
+                          {tpl.name}
+                        </h3>
+                        <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">
+                          {tpl.summary}
+                        </p>
+                        <p className="text-[11px] font-mono-tabular text-slate-400 truncate pt-0.5">
+                          {blueprint.tracks.length} tracks · {blueprint.clips.length} clips · {blueprint.markers.length} markers
+                        </p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {tpl.structureHint}
+                        </p>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-white/5 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-mono-tabular text-slate-400 truncate">
+                          {tpl.accentLabel}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`use-template-btn-${tpl.id}`}
+                          onClick={() => setPreviewTemplateId(tpl.id)}
+                          aria-label={`Preview and use ${tpl.name} template`}
+                          className="min-h-[38px] px-3.5 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-xs font-semibold text-slate-950 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
+                        >
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Use Template</span>
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Active Projects & Project Archive Workspace Switcher */}
+        <section
+          aria-labelledby="recent-projects-heading"
+          data-testid="workspace-projects-section"
+          className="flex flex-col gap-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2
+                id="recent-projects-heading"
+                className="text-base sm:text-lg font-semibold text-white tracking-tight"
+              >
+                {workspaceTab === 'active' ? 'Recent Projects' : 'Project Archive'}
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {workspaceTab === 'active'
+                  ? 'Auto-saved locally — archive older edits as compressed .zip packages anytime'
+                  : 'Compressed .rorn.zip backups stored locally without permanent deletion'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="tablist"
+                aria-label="Workspace projects view"
+                className="flex items-center gap-1 p-1 rounded-lg bg-[#0D1322] border border-white/10"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceTab === 'active'}
+                  data-testid="workspace-tab-active"
+                  onClick={() => setWorkspaceTab('active')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[32px] ${
+                    workspaceTab === 'active'
+                      ? 'bg-cyan-400 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:text-white hover:bg-white/5'
+                  }`}
                 >
+                  Active ({projects.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceTab === 'archive'}
+                  data-testid="workspace-tab-archive"
+                  onClick={() => setWorkspaceTab('archive')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[32px] flex items-center gap-1.5 ${
+                    workspaceTab === 'archive'
+                      ? 'bg-amber-400 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  <Archive className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Archive ({archivedProjects.length})</span>
+                </button>
+              </div>
+
+              <input
+                ref={importZipInputRef}
+                type="file"
+                accept=".zip,application/zip"
+                onChange={handleImportZipChange}
+                className="hidden"
+                aria-label="Import project ZIP archive"
+              />
+              <button
+                type="button"
+                data-testid="import-archive-zip-btn"
+                onClick={() => importZipInputRef.current?.click()}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-white/15 bg-[#0D1322] hover:bg-[#141D33] text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+                <span>Import .zip</span>
+              </button>
+            </div>
+          </div>
+
+          {archiveNotice && (
+            <div
+              role="status"
+              data-testid="archive-status-banner"
+              className={`rounded-xl border px-4 py-2.5 text-xs flex items-center justify-between gap-3 ${
+                archiveNotice.kind === 'err'
+                  ? 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+              }`}
+            >
+              <span className="truncate">{archiveNotice.text}</span>
+              <button
+                type="button"
+                aria-label="Dismiss archive notification"
+                onClick={() => setArchiveNotice(null)}
+                className="p-1 text-slate-300 hover:text-white shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {workspaceTab === 'active' ? (
+            projects.length === 0 ? (
+              <div
+                data-testid="active-projects-empty-state"
+                className="rounded-2xl border border-dashed border-white/15 bg-[#0C1220] p-10 text-center space-y-2"
+              >
+                <Film className="w-8 h-8 text-cyan-400/70 mx-auto mb-2" />
+                <p className="text-sm font-medium text-slate-200">No active projects in workspace</p>
+                <p className="text-xs text-slate-400">
+                  Start with <strong className="text-cyan-300">+ NEW</strong>, choose a template above
+                  {archivedProjects.length > 0 ? ', or restore a zipped project from Archive.' : '.'}
+                </p>
+                {archivedProjects.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => onOpenProject(proj.id)}
-                    aria-label={`Open project ${proj.title}`}
-                    className="flex flex-col text-left flex-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-t-xl"
+                    onClick={() => setWorkspaceTab('archive')}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 min-h-[36px]"
                   >
-                    {/* Thumbnail */}
-                    <div className="relative h-36 w-full bg-[#090E19] overflow-hidden border-b border-white/10">
-                      {proj.thumbnailSrc ? (
-                        <img
-                          src={proj.thumbnailSrc}
-                          alt={proj.title}
-                          className="h-full w-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                        />
-                      ) : (
-                        <div className="h-full w-full flex flex-col items-center justify-center bg-gradient-to-br from-[#0F172A] to-[#080C17] text-cyan-400/50">
-                          <Film className="w-8 h-8 mb-1" />
-                          <span className="text-[11px] font-mono-tabular text-slate-400">
-                            Empty Timeline
-                          </span>
-                        </div>
-                      )}
-                      <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                        <span className="rounded-md bg-black/70 backdrop-blur-xs px-2 py-0.5 text-[10px] font-mono-tabular font-semibold text-cyan-300 border border-cyan-400/20">
-                          {proj.aspectRatio}
-                        </span>
-                        <span className="rounded-md bg-black/70 backdrop-blur-xs px-2 py-0.5 text-[10px] font-mono-tabular text-slate-200">
-                          {proj.durationSec.toFixed(1)}s
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Metadata + Date/Time + Saved Progress */}
-                    <div className="p-4 flex flex-col gap-3 w-full">
-                      <div>
-                        <h3 className="text-sm font-semibold text-white truncate group-hover:text-cyan-300 transition-colors">
-                          {proj.title}
-                        </h3>
-                        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400 font-mono-tabular">
-                          <CalendarClock className="w-3.5 h-3.5 text-cyan-400/80 shrink-0" />
-                          <span className="truncate">{formatProjectDateTime(proj.updatedAt)}</span>
-                        </div>
-                      </div>
-
-                      {/* Saved Project Progress Bar */}
-                      <div className="w-full">
-                        <div className="mb-1 flex items-center justify-between text-[11px]">
-                          <span className="text-slate-400">
-                            Progress · {proj.clipCount} {proj.clipCount === 1 ? 'clip' : 'clips'}
-                          </span>
-                          <span className="font-mono-tabular font-semibold text-cyan-300">
-                            {proj.progressPct}%
-                          </span>
-                        </div>
-                        <div
-                          role="progressbar"
-                          aria-label={`${proj.title} progress`}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={proj.progressPct}
-                          className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800"
-                        >
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500"
-                            style={{ width: `${proj.progressPct}%` }}
-                          />
-                        </div>
-                      </div>
-                    </div>
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>View Archived ({archivedProjects.length})</span>
                   </button>
-
-                  {/* Card Footer Delete Action */}
-                  <div className="px-4 pb-3 pt-1 flex items-center justify-between border-t border-white/5">
+                )}
+              </div>
+            ) : (
+              <div
+                data-testid="recent-projects-grid"
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+              >
+                {projects.map((proj) => (
+                  <article
+                    key={proj.id}
+                    data-testid={`project-card-${proj.id}`}
+                    className="group relative flex flex-col overflow-hidden rounded-xl border border-white/10 bg-[#0D1322] hover:border-cyan-400/45 transition-all shadow-lg"
+                  >
                     <button
                       type="button"
                       onClick={() => onOpenProject(proj.id)}
-                      className="text-xs font-medium text-cyan-300 hover:text-cyan-200 py-1"
+                      aria-label={`Open project ${proj.title}`}
+                      className="flex flex-col text-left flex-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-t-xl"
                     >
-                      Open in Editor →
+                      {/* Thumbnail */}
+                      <div className="relative h-36 w-full bg-[#090E19] overflow-hidden border-b border-white/10">
+                        {proj.thumbnailSrc ? (
+                          <img
+                            src={proj.thumbnailSrc}
+                            alt={proj.title}
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
+                            className="h-full w-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                          />
+                        ) : (
+                          <div className="h-full w-full flex flex-col items-center justify-center bg-gradient-to-br from-[#0F172A] to-[#080C17] text-cyan-400/50">
+                            <Film className="w-8 h-8 mb-1" />
+                            <span className="text-[11px] font-mono-tabular text-slate-400">
+                              Empty Timeline
+                            </span>
+                          </div>
+                        )}
+                        <div
+                          aria-hidden="true"
+                          className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent"
+                        />
+                        <div className="absolute bottom-2 left-3 right-3 flex items-center justify-between text-[11px] font-mono-tabular text-slate-200">
+                          <span className="text-cyan-300">{proj.aspectRatio}</span>
+                          <span>{proj.durationSec.toFixed(1)}s</span>
+                        </div>
+                      </div>
+
+                      {/* Metadata + Date/Time + Saved Progress */}
+                      <div className="p-4 flex flex-col gap-3 w-full">
+                        <div>
+                          <h3 className="text-sm font-semibold text-white truncate group-hover:text-cyan-300 transition-colors">
+                            {proj.title}
+                          </h3>
+                          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400 font-mono-tabular">
+                            <CalendarClock className="w-3.5 h-3.5 text-cyan-400/80 shrink-0" />
+                            <span className="truncate">{formatProjectDateTime(proj.updatedAt)}</span>
+                          </div>
+                        </div>
+
+                        {/* Saved Project Progress Bar */}
+                        <div className="w-full">
+                          <div className="mb-1 flex items-center justify-between text-[11px]">
+                            <span className="text-slate-400">
+                              Progress · {proj.clipCount} {proj.clipCount === 1 ? 'clip' : 'clips'}
+                            </span>
+                            <span className="font-mono-tabular font-semibold text-cyan-300">
+                              {proj.progressPct}%
+                            </span>
+                          </div>
+                          <div
+                            role="progressbar"
+                            aria-label={`${proj.title} progress`}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={proj.progressPct}
+                            className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800"
+                          >
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500"
+                              style={{ width: `${proj.progressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteProject(proj.id)}
-                      aria-label={`Delete project ${proj.title}`}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </article>
-              ))}
+
+                    {/* Card Footer Actions */}
+                    <div className="px-4 pb-3 pt-2 flex items-center justify-between gap-2 border-t border-white/5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenProject(proj.id)}
+                        className="text-xs font-medium text-cyan-300 hover:text-cyan-200 py-1 whitespace-nowrap"
+                      >
+                        Open in Editor →
+                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          data-testid={`archive-project-btn-${proj.id}`}
+                          onClick={() => handleArchiveClick(proj.id)}
+                          aria-label={`Archive project ${proj.title}`}
+                          title="Zip & Archive locally"
+                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/25 flex items-center gap-1 transition-colors whitespace-nowrap"
+                        >
+                          <Archive className="w-3 h-3" />
+                          <span>Archive</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteProject(proj.id)}
+                          aria-label={`Delete project ${proj.title}`}
+                          title="Delete permanently"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )
+          ) : archivedProjects.length === 0 ? (
+            <div
+              data-testid="archive-empty-state"
+              className="rounded-2xl border border-dashed border-white/15 bg-[#0C1220] p-10 text-center space-y-2"
+            >
+              <Archive className="w-8 h-8 text-amber-400/70 mx-auto mb-2" />
+              <p className="text-sm font-medium text-slate-200">No archived projects yet</p>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                Click <strong>Archive</strong> on any card in Active Projects to compress it into a local .rorn.zip backup without deleting it permanently.
+              </p>
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('active')}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 px-4 py-2 text-xs font-medium text-slate-200 min-h-[36px]"
+              >
+                Back to Active Projects
+              </button>
+            </div>
+          ) : (
+            <div
+              data-testid="archived-projects-grid"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+            >
+              {archivedProjects.map((arch) => {
+                const savings = formatArchiveSavings(arch.originalBytes, arch.zipBytes);
+                return (
+                  <article
+                    key={arch.id}
+                    data-testid={`archived-card-${arch.id}`}
+                    className="flex flex-col overflow-hidden rounded-xl border border-amber-400/20 bg-[#0D1322] shadow-lg"
+                  >
+                    <div className="relative h-32 w-full bg-gradient-to-br from-[#0F172A] to-[#080C17] overflow-hidden border-b border-white/10 flex items-center justify-center">
+                      <Archive className="w-7 h-7 text-amber-300/35" aria-hidden="true" />
+                      {arch.thumbnailSrc && (
+                        <img
+                          src={arch.thumbnailSrc}
+                          alt={arch.title}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                          className="absolute inset-0 h-full w-full object-cover opacity-75"
+                        />
+                      )}
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent"
+                      />
+                      <div className="absolute bottom-2 left-3 right-3 flex items-center justify-between text-[11px] font-mono-tabular text-slate-200">
+                        <span className="text-amber-300">{arch.aspectRatio} · .rorn.zip</span>
+                        <span>{arch.durationSec.toFixed(1)}s</span>
+                      </div>
+                    </div>
+
+                    <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-semibold text-white truncate">{arch.title}</h3>
+                        <p className="text-[11px] font-mono-tabular text-slate-400 truncate">
+                          Archived {formatProjectDateTime(arch.archivedAt)}
+                        </p>
+                        <p
+                          data-testid={`archive-savings-${arch.id}`}
+                          className="text-[11px] font-mono-tabular text-emerald-300 truncate"
+                        >
+                          {savings.label}
+                        </p>
+                        <p className="text-[11px] font-mono-tabular text-slate-400 truncate">
+                          {arch.clipCount} {arch.clipCount === 1 ? 'clip' : 'clips'} · {arch.progressPct}% complete
+                        </p>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-white/5 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          data-testid={`restore-archive-btn-${arch.id}`}
+                          onClick={() => handleRestoreClick(arch.id)}
+                          aria-label={`Restore ${arch.title} from archive`}
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-xs font-semibold text-slate-950 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <ArchiveRestore className="w-3.5 h-3.5" />
+                          <span>Restore</span>
+                        </button>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            data-testid={`download-archive-btn-${arch.id}`}
+                            onClick={() => handleDownloadClick(arch.id)}
+                            aria-label={`Download ${arch.zipFilename}`}
+                            title={`Download ${arch.zipFilename}`}
+                            className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-[11px] font-medium text-slate-200 flex items-center gap-1 transition-colors whitespace-nowrap"
+                          >
+                            <Download className="w-3.5 h-3.5 text-cyan-300" />
+                            <span>.zip</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`delete-archive-btn-${arch.id}`}
+                            onClick={() => onDeleteArchivedProject(arch.id)}
+                            aria-label={`Permanently delete archived project ${arch.title}`}
+                            title="Delete archived backup permanently"
+                            className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </section>
       </main>
+
+      <TemplatePreviewModal
+        templateId={previewTemplateId}
+        existingProjects={projects}
+        onClose={() => setPreviewTemplateId(null)}
+        onConfirmApply={(tplId, customTitle) => {
+          setPreviewTemplateId(null);
+          onCreateFromTemplate(tplId, customTitle);
+        }}
+      />
     </div>
   );
 };
+

@@ -3,7 +3,9 @@ import type {
   AudioConfig,
   AudioKeyframe,
   BezierCurvePoints,
+  BlurRegionConfig,
   ChromaKeyConfig,
+  ClipGroup,
   ClipMaskShape,
   ClipTransform,
   ColorGrade,
@@ -226,14 +228,19 @@ export function applyEasing(
   }
 }
 
-export function evaluateKeyframes(clip: TimelineClip, localTime: number): ClipTransform {
-  const base = { ...clip.transform };
-  if (!clip.keyframes || clip.keyframes.length === 0) {
+export function evaluateKeyframeArray(
+  keyframes: Keyframe[] | undefined,
+  baseTransform: ClipTransform,
+  localTime: number,
+  maxDuration = 600
+): ClipTransform {
+  const base = { ...baseTransform };
+  if (!keyframes || keyframes.length === 0) {
     return base;
   }
 
-  const sorted = [...clip.keyframes].sort((a, b) => a.time - b.time);
-  const t = clamp(localTime, 0, clip.duration);
+  const sorted = [...keyframes].sort((a, b) => a.time - b.time);
+  const t = clamp(localTime, 0, Math.max(0.05, maxDuration));
 
   if (t <= sorted[0].time) {
     const k = sorted[0];
@@ -264,6 +271,74 @@ export function evaluateKeyframes(clip: TimelineClip, localTime: number): ClipTr
   }
 
   return base;
+}
+
+export function evaluateKeyframes(clip: TimelineClip, localTime: number): ClipTransform {
+  return evaluateKeyframeArray(clip.keyframes, clip.transform, localTime, clip.duration);
+}
+
+/**
+ * Composes a child transform inside a parent (track or clip group) transform space
+ * so animating an entire track or clip group moves/scales/rotates/fades all child clips simultaneously.
+ */
+export function composeNestedTransforms(
+  childTf: ClipTransform,
+  parentTf: ClipTransform
+): ClipTransform {
+  const pScale = clamp(parentTf.scale, 0.05, 5);
+  const rad = (parentTf.rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const sx = childTf.x * pScale;
+  const sy = childTf.y * pScale;
+  const rotX = sx * cos - sy * sin;
+  const rotY = sx * sin + sy * cos;
+
+  return {
+    x: Number((parentTf.x + rotX).toFixed(4)),
+    y: Number((parentTf.y + rotY).toFixed(4)),
+    scale: Number(clamp(childTf.scale * pScale, 0.05, 6).toFixed(4)),
+    rotation: Number((childTf.rotation + parentTf.rotation).toFixed(2)),
+    opacity: Number(clamp(childTf.opacity * parentTf.opacity, 0, 1).toFixed(4)),
+    flipH: childTf.flipH !== parentTf.flipH,
+    flipV: childTf.flipV !== parentTf.flipV,
+  };
+}
+
+export function evaluateClipEffectiveTransform(
+  clip: TimelineClip,
+  localTime: number,
+  playhead: number,
+  tracks?: TimelineTrack[],
+  groups?: ClipGroup[]
+): ClipTransform {
+  let effective = evaluateKeyframes(clip, localTime);
+
+  if (tracks && tracks.length > 0) {
+    const track = tracks.find((t) => t.id === clip.trackId);
+    if (track && ((track.keyframes && track.keyframes.length > 0) || track.transform)) {
+      const trackBase = track.transform ?? DEFAULT_TRANSFORM;
+      const trackTf = evaluateKeyframeArray(track.keyframes, trackBase, playhead, 3600);
+      effective = composeNestedTransforms(effective, trackTf);
+    }
+  }
+
+  if (groups && groups.length > 0) {
+    for (const grp of groups) {
+      if (!grp.clipIds.includes(clip.id)) continue;
+      if ((grp.keyframes && grp.keyframes.length > 0) || grp.transform) {
+        const grpTf = evaluateKeyframeArray(
+          grp.keyframes,
+          grp.transform ?? DEFAULT_TRANSFORM,
+          playhead,
+          3600
+        );
+        effective = composeNestedTransforms(effective, grpTf);
+      }
+    }
+  }
+
+  return effective;
 }
 
 export function evaluateAudioKeyframes(
@@ -1213,6 +1288,53 @@ export function isWaveformPeakHot(
   return safeSample * safeZoom >= 0.85;
 }
 
+export function computeAudioTrackRowHeightPx(
+  trackType: TimelineTrack['type'],
+  verticalZoom = 1,
+  baseHeight = 38
+): number {
+  if (trackType !== 'audio') return baseHeight;
+  const safeZoom = clampWaveformVerticalZoom(verticalZoom);
+  if (safeZoom <= 1) return baseHeight;
+  return Math.round(baseHeight + (safeZoom - 1) * 10);
+}
+
+export function classifyWaveformSampleLevel(
+  sampleValue: number,
+  verticalZoom = 1
+): 'silence' | 'quiet' | 'normal' | 'hot' {
+  const safeSample = clamp(Number.isFinite(sampleValue) ? sampleValue : 0, 0, 1);
+  if (safeSample <= 0.025) return 'silence';
+  if (isWaveformPeakHot(safeSample, verticalZoom)) return 'hot';
+  if (safeSample <= 0.22) return 'quiet';
+  return 'normal';
+}
+
+export function computeWaveformDetailBarHeightPct(
+  sampleValue: number,
+  verticalZoom = 1,
+  boostQuietDetail = true
+): number {
+  const safeSample = clamp(Number.isFinite(sampleValue) ? sampleValue : 0, 0, 1);
+  const safeZoom = clampWaveformVerticalZoom(verticalZoom);
+  if (safeSample <= 0.025) {
+    return 4;
+  }
+  if (boostQuietDetail && safeZoom > 1 && safeSample < 0.25) {
+    // Nonlinear lift reveals subtle room tone & breath tails against pure silence
+    const boosted = Math.pow(safeSample, 0.72) * 75 * safeZoom;
+    return Math.round(clamp(boosted, 6, 96));
+  }
+  return computeWaveformBarHeightPct(safeSample, safeZoom);
+}
+
+export function formatWaveformGainDbLabel(verticalZoom = 1): string {
+  const safeZoom = clampWaveformVerticalZoom(verticalZoom);
+  const db = Math.round(20 * Math.log10(safeZoom));
+  if (db === 0) return '0 dB';
+  return `${db > 0 ? '+' : ''}${db} dB`;
+}
+
 export function canDeleteTrack(tracks: TimelineTrack[]): boolean {
   return tracks.length > 1;
 }
@@ -1271,4 +1393,165 @@ export function computeTimelinePanOffset(params: {
     scrollTop: Math.max(0, Math.round(params.origScrollTop - (params.currY - params.startY))),
   };
 }
+
+export function computeZoomAnchoredScrollLeft(params: {
+  prevZoom: number;
+  nextZoom: number;
+  playhead: number;
+  currentScrollLeft: number;
+  viewportWidth: number;
+  nextContentWidth: number;
+}): number {
+  const { prevZoom, nextZoom, playhead, currentScrollLeft, viewportWidth, nextContentWidth } =
+    params;
+  const maxScroll = Math.max(0, nextContentWidth - viewportWidth);
+  if (maxScroll <= 0 || viewportWidth <= 0 || prevZoom <= 0 || nextZoom <= 0) {
+    return 0;
+  }
+
+  const prevPlayheadX = playhead * prevZoom;
+  const playheadViewportX = prevPlayheadX - currentScrollLeft;
+
+  let rawNextLeft: number;
+  if (playheadViewportX >= -4 && playheadViewportX <= viewportWidth + 4) {
+    rawNextLeft = playhead * nextZoom - playheadViewportX;
+  } else {
+    const centerTime = (currentScrollLeft + viewportWidth * 0.5) / prevZoom;
+    rawNextLeft = centerTime * nextZoom - viewportWidth * 0.5;
+  }
+
+  return Math.round(clamp(rawNextLeft, 0, maxScroll));
+}
+
+export function computeFollowPlayheadScrollLeft(params: {
+  playhead: number;
+  zoomPxPerSec: number;
+  currentScrollLeft: number;
+  viewportWidth: number;
+  contentWidth: number;
+}): number {
+  const { playhead, zoomPxPerSec, currentScrollLeft, viewportWidth, contentWidth } = params;
+  const maxScroll = Math.max(0, contentWidth - viewportWidth);
+  if (maxScroll <= 0 || viewportWidth <= 0 || zoomPxPerSec <= 0) {
+    return 0;
+  }
+
+  const playheadX = playhead * zoomPxPerSec;
+  const rightMargin = Math.min(48, viewportWidth * 0.14);
+  const leftMargin = Math.min(24, viewportWidth * 0.08);
+
+  if (playheadX > currentScrollLeft + viewportWidth - rightMargin) {
+    return Math.round(clamp(playheadX - viewportWidth * 0.22, 0, maxScroll));
+  }
+  if (playheadX < currentScrollLeft + leftMargin) {
+    return Math.round(clamp(playheadX - viewportWidth * 0.22, 0, maxScroll));
+  }
+  return Math.round(clamp(currentScrollLeft, 0, maxScroll));
+}
+
+export const DEFAULT_BLUR_REGION: BlurRegionConfig = {
+  enabled: false,
+  shape: 'rect',
+  blurType: 'gaussian',
+  x: 0.5,
+  y: 0.5,
+  width: 0.34,
+  height: 0.28,
+  intensity: 65,
+  feather: 24,
+};
+
+const VALID_BLUR_TYPES = new Set(['gaussian', 'mosaic', 'box', 'radial', 'motion', 'frosted']);
+
+export function clampBlurRegion(region: BlurRegionConfig): BlurRegionConfig {
+  const width = Number(clamp(region.width, 0.06, 0.98).toFixed(3));
+  const height = Number(clamp(region.height, 0.06, 0.98).toFixed(3));
+  const halfW = width * 0.5;
+  const halfH = height * 0.5;
+  const blurType =
+    region.blurType && VALID_BLUR_TYPES.has(region.blurType)
+      ? region.blurType
+      : 'gaussian';
+  return {
+    ...region,
+    blurType,
+    x: Number(clamp(region.x, halfW, 1 - halfW).toFixed(3)),
+    y: Number(clamp(region.y, halfH, 1 - halfH).toFixed(3)),
+    width,
+    height,
+    intensity: Math.round(clamp(region.intensity, 0, 100)),
+    feather: Math.round(clamp(region.feather, 0, 100)),
+  };
+}
+
+export type BlurRegionDragHandle = 'move' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+export function resizeBlurRegionFromHandle(
+  orig: BlurRegionConfig,
+  handle: BlurRegionDragHandle,
+  dxNorm: number,
+  dyNorm: number
+): BlurRegionConfig {
+  if (handle === 'move') {
+    return clampBlurRegion({
+      ...orig,
+      x: orig.x + dxNorm,
+      y: orig.y + dyNorm,
+    });
+  }
+
+  let left = orig.x - orig.width * 0.5;
+  let right = orig.x + orig.width * 0.5;
+  let top = orig.y - orig.height * 0.5;
+  let bottom = orig.y + orig.height * 0.5;
+  const minSize = 0.06;
+
+  if (handle.includes('w')) {
+    left = clamp(left + dxNorm, 0, right - minSize);
+  }
+  if (handle.includes('e')) {
+    right = clamp(right + dxNorm, left + minSize, 1);
+  }
+  if (handle.includes('n')) {
+    top = clamp(top + dyNorm, 0, bottom - minSize);
+  }
+  if (handle.includes('s')) {
+    bottom = clamp(bottom + dyNorm, top + minSize, 1);
+  }
+
+  return clampBlurRegion({
+    ...orig,
+    x: (left + right) * 0.5,
+    y: (top + bottom) * 0.5,
+    width: right - left,
+    height: bottom - top,
+  });
+}
+
+export function computePinchZoomPxPerSec(
+  initialZoom: number,
+  startDist: number,
+  currDist: number,
+  minZoom = 24,
+  maxZoom = 180
+): number {
+  const safeStart = Math.max(8, startDist);
+  const ratio = Math.max(0.25, currDist) / safeStart;
+  return Math.round(clamp(initialZoom * ratio, minZoom, maxZoom));
+}
+
+export function classifyMultiFingerTapGesture(params: {
+  maxTouches: number;
+  durationMs: number;
+  maxMovementPx: number;
+}): 'undo' | 'redo' | null {
+  const { maxTouches, durationMs, maxMovementPx } = params;
+  if (durationMs > 360 || maxMovementPx > 22) {
+    return null;
+  }
+  if (maxTouches === 2) return 'undo';
+  if (maxTouches >= 3) return 'redo';
+  return null;
+}
+
 

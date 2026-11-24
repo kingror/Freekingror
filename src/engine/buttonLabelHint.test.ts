@@ -8,7 +8,7 @@ import {
 } from './buttonLabelHint';
 
 test('shouldShowFloatingButtonLabel reveals names for icon-only and compact buttons without duplicating full labels', () => {
-  assert.equal(BUTTON_NAME_HINT_CLICK_TIMEOUT_MS, 1000);
+  assert.equal(BUTTON_NAME_HINT_CLICK_TIMEOUT_MS, 300);
   assert.equal(normalizeButtonDisplayLabel('  Lock   Track  '), 'Lock Track');
 
   // Icon-only buttons (empty visible text) always show their name

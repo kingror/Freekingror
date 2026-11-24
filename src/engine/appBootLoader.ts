@@ -88,6 +88,8 @@ export interface BootProgressUpdate {
   stageLabel: string;
   bytesRead: number;
   totalBytes: number;
+  filesLoaded: number;
+  totalFiles: number;
   elapsedMs: number;
 }
 
@@ -229,6 +231,7 @@ export async function runRealAppBoot(
   const readById = new Map<string, number>();
   let completedTasks = 0;
   let lastReported = 1;
+  let filesLoaded = 0;
 
   const emit = (stageLabel: string) => {
     if (signal?.aborted) return;
@@ -253,6 +256,8 @@ export async function runRealAppBoot(
       stageLabel,
       bytesRead,
       totalBytes,
+      filesLoaded,
+      totalFiles: files.length,
       elapsedMs: Math.round(now - startTs),
     });
   };
@@ -266,7 +271,6 @@ export async function runRealAppBoot(
 
   // 2. Read & stream every discovered app file using real fetch + ReadableStream
   const blobs = new Map<string, Blob>();
-  let filesLoaded = 0;
 
   for (const entry of files) {
     if (signal?.aborted) break;

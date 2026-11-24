@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_AUDIO_CONFIG,
+  DEFAULT_BLUR_REGION,
   DEFAULT_CHROMA_KEY,
   DEFAULT_COLOR_GRADE,
   DEFAULT_TRANSFORM,
@@ -11,23 +12,34 @@ import {
   appendClipAtBack,
   applyClipFadeEdit,
   canDeleteTrack,
+  clampBlurRegion,
   clampClipFadeEdit,
   clampTrimEdit,
   clampWaveformVerticalZoom,
+  classifyMultiFingerTapGesture,
+  classifyWaveformSampleLevel,
   compactTrackGaps,
+  composeNestedTransforms,
   computeAudioGainAtTime,
+  computeAudioTrackRowHeightPx,
   computeAutoDuckKeyframes,
   computeClipVisualFadeOpacity,
+  computeFollowPlayheadScrollLeft,
+  computePinchZoomPxPerSec,
   computeSnapResult,
   computeTimelinePanOffset,
   computeTimelineWheelDelta,
   computeWaveformBarHeightPct,
+  computeWaveformDetailBarHeightPct,
+  computeZoomAnchoredScrollLeft,
   evaluateAudioKeyframes,
+  evaluateClipEffectiveTransform,
   evaluateKeyframes,
   extractBeatMarkerTimes,
   findNearestBeatTime,
   findSnapTime,
   formatTimecode,
+  formatWaveformGainDbLabel,
   getCanvasDimensions,
   getClipFadeDurations,
   getEffectiveSpeedAtTime,
@@ -39,12 +51,13 @@ import {
   isWaveformPeakHot,
   moveClipToTrackAndTime,
   nudgeClipStart,
+  resizeBlurRegionFromHandle,
   rippleDeleteClip,
   solveCubicBezier,
   splitClipAtTime,
   toggleLockAllOtherTracks,
 } from './timelineMath';
-import type { TimelineClip, TimelineMarker, TimelineTrack } from '../types/editor';
+import type { ClipGroup, TimelineClip, TimelineMarker, TimelineTrack } from '../types/editor';
 
 function makeClip(overrides: Partial<TimelineClip> = {}): TimelineClip {
   return {
@@ -574,6 +587,28 @@ test('waveform vertical zoom scales peak/silence visibility and canDeleteTrack p
   assert.equal(isWaveformPeakHot(0.3, 1.0), false);
   assert.equal(isWaveformPeakHot(0.3, 3.0), true);
 
+  // Audio track lanes expand vertically on waveform zoom while visual tracks stay compact
+  assert.equal(computeAudioTrackRowHeightPx('audio', 1.0, 38), 38);
+  assert.equal(computeAudioTrackRowHeightPx('audio', 4.0, 38), 68);
+  assert.equal(computeAudioTrackRowHeightPx('video', 4.0, 38), 38);
+
+  // Nonlinear quiet detail boost reveals faint audio while keeping pure silence floor flat
+  assert.equal(computeWaveformDetailBarHeightPct(0.015, 4.0, true), 4);
+  const quietLinear = computeWaveformBarHeightPct(0.06, 3.0);
+  const quietBoosted = computeWaveformDetailBarHeightPct(0.06, 3.0, true);
+  assert.ok(quietBoosted > quietLinear);
+  assert.equal(computeWaveformDetailBarHeightPct(0.06, 3.0, false), quietLinear);
+
+  assert.equal(classifyWaveformSampleLevel(0.02, 4.0), 'silence');
+  assert.equal(classifyWaveformSampleLevel(0.08, 2.0), 'quiet');
+  assert.equal(classifyWaveformSampleLevel(0.4, 1.5), 'normal');
+  assert.equal(classifyWaveformSampleLevel(0.95, 1.0), 'hot');
+
+  assert.equal(formatWaveformGainDbLabel(0.5), '-6 dB');
+  assert.equal(formatWaveformGainDbLabel(1.0), '0 dB');
+  assert.equal(formatWaveformGainDbLabel(2.0), '+6 dB');
+  assert.equal(formatWaveformGainDbLabel(4.0), '+12 dB');
+
   const twoTracks: TimelineTrack[] = [
     { id: 't1', type: 'video', role: 'main', label: 'V1', muted: false, locked: false, hidden: false },
     { id: 't2', type: 'audio', role: 'music', label: 'A1', muted: false, locked: false, hidden: false },
@@ -643,5 +678,158 @@ test('computeTimelineWheelDelta and computeTimelinePanOffset convert wheel and d
   );
 });
 
+test('computeZoomAnchoredScrollLeft and computeFollowPlayheadScrollLeft synchronize clip lanes with playhead and zoom level', () => {
+  // Playhead at 10s (640px at 64px/s) sits at viewportX = 240px when scrollLeft = 400
+  // Zooming to 128px/s moves playhead to 1280px; anchored scrollLeft keeps playhead at 240px -> 1040px
+  const zoomedInScroll = computeZoomAnchoredScrollLeft({
+    prevZoom: 64,
+    nextZoom: 128,
+    playhead: 10,
+    currentScrollLeft: 400,
+    viewportWidth: 800,
+    nextContentWidth: 4000,
+  });
+  assert.equal(zoomedInScroll, 1040);
+  assert.equal(10 * 128 - zoomedInScroll, 240);
 
+  // When playhead is off-screen, anchor viewport center timestamp instead
+  const offscreenZoomScroll = computeZoomAnchoredScrollLeft({
+    prevZoom: 64,
+    nextZoom: 128,
+    playhead: 2,
+    currentScrollLeft: 1000,
+    viewportWidth: 800,
+    nextContentWidth: 5000,
+  });
+  // Center time = (1000 + 400) / 64 = 21.875s -> at 128px/s center is 2800px -> scrollLeft = 2400px
+  assert.equal(offscreenZoomScroll, 2400);
+
+  // Follow playhead when it stays comfortably inside visible viewport
+  assert.equal(
+    computeFollowPlayheadScrollLeft({
+      playhead: 5,
+      zoomPxPerSec: 100,
+      currentScrollLeft: 200,
+      viewportWidth: 800,
+      contentWidth: 3000,
+    }),
+    200
+  );
+
+  // Advance scroll when playhead crosses past the right viewport margin (200 + 800 - 48 = 952)
+  const forwardFollow = computeFollowPlayheadScrollLeft({
+    playhead: 12,
+    zoomPxPerSec: 100,
+    currentScrollLeft: 200,
+    viewportWidth: 800,
+    contentWidth: 3000,
+  });
+  assert.ok(forwardFollow > 200);
+  assert.ok(1200 >= forwardFollow && 1200 <= forwardFollow + 800);
+
+  // Rewind scroll when playhead jumps behind left edge
+  const backFollow = computeFollowPlayheadScrollLeft({
+    playhead: 1,
+    zoomPxPerSec: 100,
+    currentScrollLeft: 900,
+    viewportWidth: 800,
+    contentWidth: 3000,
+  });
+  assert.equal(backFollow, 0);
+});
+
+test('evaluateClipEffectiveTransform composes track and group composition keyframes simultaneously', () => {
+  const tracks: TimelineTrack[] = [
+    {
+      id: 'track_v2',
+      type: 'overlay',
+      role: 'overlay',
+      label: 'V2',
+      muted: false,
+      locked: false,
+      hidden: false,
+      transform: { ...DEFAULT_TRANSFORM },
+      keyframes: [
+        { id: 'tk1', time: 0, easing: 'linear', x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
+        { id: 'tk2', time: 4, easing: 'linear', x: 0.2, y: 0, scale: 1.5, rotation: 0, opacity: 0.8 },
+      ],
+    },
+  ];
+  const groups: ClipGroup[] = [
+    {
+      id: 'grp_hero',
+      name: 'Hero Stack',
+      clipIds: ['clip_a'],
+      transform: { ...DEFAULT_TRANSFORM },
+      keyframes: [
+        { id: 'gk1', time: 0, easing: 'linear', x: 0, y: -0.1, scale: 1, rotation: 0, opacity: 1 },
+        { id: 'gk2', time: 4, easing: 'linear', x: 0, y: 0.1, scale: 0.8, rotation: 10, opacity: 1 },
+      ],
+    },
+  ];
+  const clipA = makeClip({
+    id: 'clip_a',
+    trackId: 'track_v2',
+    startTime: 0,
+    duration: 6,
+    transform: { ...DEFAULT_TRANSFORM, x: 0.1, y: 0, scale: 0.5, opacity: 1 },
+  });
+
+  // At playhead = 2s: track tf => x=0.1, scale=1.25, opacity=0.9; group tf => y=0, scale=0.9, rot=5
+  const tf = evaluateClipEffectiveTransform(clipA, 2, 2, tracks, groups);
+  assert.ok(tf.scale > 0.55 && tf.scale < 0.58); // 0.5 * 1.25 * 0.9 = 0.5625
+  assert.ok(Math.abs(tf.opacity - 0.9) < 0.01);
+  assert.equal(tf.rotation, 5);
+
+  const composed = composeNestedTransforms(
+    { ...DEFAULT_TRANSFORM, x: 0.1, y: 0, scale: 0.5, rotation: 0, opacity: 0.5 },
+    { ...DEFAULT_TRANSFORM, x: 0.2, y: -0.1, scale: 2, rotation: 0, opacity: 0.5 }
+  );
+  assert.equal(composed.x, 0.4);
+  assert.equal(composed.y, -0.1);
+  assert.equal(composed.scale, 1);
+  assert.equal(composed.opacity, 0.25);
+});
+
+test('blur region resize and clamping keep blurred screen area strictly inside normalized frame', () => {
+  const region = clampBlurRegion({ ...DEFAULT_BLUR_REGION, enabled: true });
+  assert.equal(region.x, 0.5);
+  assert.equal(region.width, 0.34);
+
+  const movedOut = resizeBlurRegionFromHandle(region, 'move', 2, -2);
+  assert.ok(movedOut.x <= 1 - movedOut.width * 0.5 + 1e-6);
+  assert.ok(movedOut.y >= movedOut.height * 0.5 - 1e-6);
+
+  const grownSE = resizeBlurRegionFromHandle(region, 'se', 0.1, 0.1);
+  assert.ok(grownSE.width > region.width);
+  assert.ok(grownSE.height > region.height);
+
+  const tinyNW = resizeBlurRegionFromHandle(region, 'nw', 5, 5);
+  assert.ok(tinyNW.width >= 0.06);
+  assert.ok(tinyNW.height >= 0.06);
+});
+
+test('computePinchZoomPxPerSec and classifyMultiFingerTapGesture handle mobile touch gestures', () => {
+  assert.equal(computePinchZoomPxPerSec(64, 100, 150), 96);
+  assert.equal(computePinchZoomPxPerSec(64, 100, 10), 24);
+  assert.equal(computePinchZoomPxPerSec(120, 100, 300), 180);
+
+  assert.equal(
+    classifyMultiFingerTapGesture({ maxTouches: 2, durationMs: 140, maxMovementPx: 6 }),
+    'undo'
+  );
+  assert.equal(
+    classifyMultiFingerTapGesture({ maxTouches: 3, durationMs: 180, maxMovementPx: 8 }),
+    'redo'
+  );
+  // Long hold or spread swipe (pinch) must not trigger undo/redo
+  assert.equal(
+    classifyMultiFingerTapGesture({ maxTouches: 2, durationMs: 180, maxMovementPx: 45 }),
+    null
+  );
+  assert.equal(
+    classifyMultiFingerTapGesture({ maxTouches: 1, durationMs: 120, maxMovementPx: 2 }),
+    null
+  );
+});
 

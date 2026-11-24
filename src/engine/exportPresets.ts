@@ -1,4 +1,4 @@
-import type { AspectRatio, ExportFormat, ExportResolution } from '../types/editor';
+import type { AspectRatio, ExportFormat, ExportResolution, VideoCodec } from '../types/editor';
 
 export interface SocialExportPreset {
   id: string;
@@ -6,6 +6,7 @@ export interface SocialExportPreset {
   platform: string;
   aspectRatio: AspectRatio;
   format: ExportFormat;
+  codec?: VideoCodec;
   resolution: ExportResolution;
   fps: 24 | 30 | 60;
   bitrateMbps: number;
@@ -23,6 +24,18 @@ export const SOCIAL_EXPORT_PRESETS: SocialExportPreset[] = [
     fps: 60,
     bitrateMbps: 20,
     codecBadge: '9:16 · MP4 · 60fps',
+  },
+  {
+    id: 'mobile_hevc',
+    label: 'Mobile HEVC',
+    platform: 'Mobile',
+    aspectRatio: '9:16',
+    format: 'mp4',
+    codec: 'hevc',
+    resolution: '1080p',
+    fps: 60,
+    bitrateMbps: 10,
+    codecBadge: '9:16 · MP4 · H.265',
   },
   {
     id: 'youtube',
@@ -63,6 +76,7 @@ export const SOCIAL_EXPORT_PRESETS: SocialExportPreset[] = [
     platform: 'YouTube',
     aspectRatio: '9:16',
     format: 'webm',
+    codec: 'vp9',
     resolution: '1080p',
     fps: 60,
     bitrateMbps: 18,
@@ -85,16 +99,28 @@ export function findMatchingSocialPresetId(
   aspectRatio: AspectRatio,
   settings: {
     format: ExportFormat;
+    codec?: VideoCodec;
     resolution: ExportResolution;
     fps: 24 | 30 | 60;
   }
 ): string | null {
-  const exact = SOCIAL_EXPORT_PRESETS.find(
-    (p) =>
+  const activeCodec = settings.codec ?? 'auto';
+  const exact = SOCIAL_EXPORT_PRESETS.find((p) => {
+    const presetCodec = p.codec ?? 'auto';
+    const codecMatches =
+      activeCodec === 'auto'
+        ? presetCodec === 'auto' || (p.format === 'webm' && presetCodec === 'vp9')
+        : presetCodec === activeCodec ||
+          (activeCodec === 'h264' &&
+            presetCodec === 'auto' &&
+            (p.format === 'mp4' || p.format === 'mov'));
+    return (
       p.aspectRatio === aspectRatio &&
       p.format === settings.format &&
       p.resolution === settings.resolution &&
-      p.fps === settings.fps
-  );
+      p.fps === settings.fps &&
+      codecMatches
+    );
+  });
   return exact ? exact.id : null;
 }

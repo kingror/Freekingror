@@ -82,11 +82,23 @@ export const EDITOR_SHORTCUT_GROUPS: KeyboardShortcutGroup[] = [
         label: 'Scroll Across Clips',
         description: 'Scroll horizontally along zoomed clips to reach any edit point',
       },
+      {
+        id: 'pinch_zoom',
+        keys: ['2-Finger Pinch'],
+        label: 'Pinch-to-Zoom Timeline',
+        description: 'Spread or pinch two fingers over track lanes to zoom in and out smoothly',
+      },
+      {
+        id: 'blur_region',
+        keys: ['Blur Tool'],
+        label: 'Region Blur Box',
+        description: 'Draw and resize a line-outlined area on the preview stage to blur part of the frame',
+      },
     ],
   },
   {
     id: 'history_clipboard',
-    title: 'History, Clipboard & Selection',
+    title: 'History, Touch Gestures & Selection',
     items: [
       {
         id: 'undo',
@@ -95,10 +107,22 @@ export const EDITOR_SHORTCUT_GROUPS: KeyboardShortcutGroup[] = [
         description: 'Revert the previous timeline or track change',
       },
       {
+        id: 'two_finger_undo',
+        keys: ['2-Finger Tap'],
+        label: 'Touch Undo',
+        description: 'Tap timeline tracks with two fingers to undo the last edit on mobile',
+      },
+      {
         id: 'redo',
         keys: ['Ctrl / ⌘', 'Shift', 'Z'],
         label: 'Redo',
         description: 'Re-apply an undone edit (or press Ctrl / ⌘ + Y)',
+      },
+      {
+        id: 'three_finger_redo',
+        keys: ['3-Finger Tap'],
+        label: 'Touch Redo',
+        description: 'Tap timeline tracks with three fingers to redo an undone edit',
       },
       {
         id: 'copy_clip',
