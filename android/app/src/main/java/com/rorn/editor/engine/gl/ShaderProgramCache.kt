@@ -59,7 +59,6 @@ class ShaderProgramCache {
             Triple(t, t, t)
         }
         prebakeLut(lutId = "rec709", buffer = lutBuffer) { t ->
-            // Gentle Broadcast Rec.709 S-curve
             val s = t * t * (3f - 2f * t)
             val v = lerp(t, s, 0.22f)
             Triple(v, v, v)
@@ -79,7 +78,6 @@ class ShaderProgramCache {
             Triple(r, g, b)
         }
         prebakeLut(lutId = "fuji_eterna", buffer = lutBuffer) { t ->
-            // Soft lifted shadows, pastel highlight rolloff
             val lifted = (0.045f + t * 0.92f).coerceIn(0f, 1f)
             val r = (lifted * 0.98f).coerceIn(0f, 1f)
             val g = (lifted * 1.02f).coerceIn(0f, 1f)
@@ -97,6 +95,20 @@ class ShaderProgramCache {
             val r = (t * 0.92f + 0.08f * t * t).coerceIn(0f, 1f)
             val g = (t * 1.06f + 0.04f * (1f - t)).coerceIn(0f, 1f)
             val b = (t * 1.14f + 0.05f * (1f - t)).coerceIn(0f, 1f)
+            Triple(r, g, b)
+        }
+        prebakeLut(lutId = "vintage_sepia", buffer = lutBuffer) { t ->
+            val warm = (0.03f + t * 0.94f).coerceIn(0f, 1f)
+            val r = (warm * 1.08f + 0.03f).coerceIn(0f, 1f)
+            val g = (warm * 0.97f + 0.01f).coerceIn(0f, 1f)
+            val b = (warm * 0.80f).coerceIn(0f, 1f)
+            Triple(r, g, b)
+        }
+        prebakeLut(lutId = "vintage_16mm", buffer = lutBuffer) { t ->
+            val matte = (0.07f + t * 0.86f).coerceIn(0f, 1f)
+            val r = (matte * 1.02f).coerceIn(0f, 1f)
+            val g = (matte * 0.99f + 0.01f * (1f - t)).coerceIn(0f, 1f)
+            val b = (matte * 1.04f + 0.02f * (1f - t)).coerceIn(0f, 1f)
             Triple(r, g, b)
         }
     }

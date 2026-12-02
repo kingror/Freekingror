@@ -19,7 +19,7 @@ object Media3ExportTransformMapper {
     /**
      * For primary video track [EditedMediaItem] effects list:
      * Maps normalized [x, y] offsets (where screen top-left is negative Y in Compose,
-     * positive Y in Media3 NDC) and uniform scale/rotation into a Media3 [MatrixTransformation].
+     * positive Y in Media3 NDC) and locked/unlocked [scaleX, scaleY] + rotation into a Media3 [MatrixTransformation].
      */
     fun toMatrixTransformation(
         transform: NormalizedTransform,
@@ -38,7 +38,7 @@ object Media3ExportTransformMapper {
 
         // Pre-build reusable Matrix so Media3 render callback performs zero allocations.
         val exportMatrix = Matrix().apply {
-            postScale(transform.scale * fitScaleX, transform.scale * fitScaleY)
+            postScale(transform.scaleX * fitScaleX, transform.scaleY * fitScaleY)
             if (transform.rotationDeg != 0f) {
                 postRotate(-transform.rotationDeg)
             }
@@ -58,7 +58,7 @@ object Media3ExportTransformMapper {
         return StaticOverlaySettings.Builder()
             .setOverlayFrameAnchor(0f, 0f)
             .setBackgroundFrameAnchor(anchorX, anchorY)
-            .setScale(transform.scale, transform.scale)
+            .setScale(transform.scaleX, transform.scaleY)
             .setRotationDegrees(-transform.rotationDeg)
             .setAlphaScale(transform.opacity.coerceIn(0f, 1f))
             .build()

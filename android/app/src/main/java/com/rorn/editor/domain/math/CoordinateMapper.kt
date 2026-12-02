@@ -25,6 +25,8 @@ object CoordinateMapper {
     const val MIN_SCALE = 0.12f
     const val MAX_SCALE = 4.5f
     const val DEFAULT_SNAP_THRESHOLD = 0.018f
+    const val MICRO_NUDGE_POS_STEP = 0.005f
+    const val MICRO_NUDGE_SCALE_STEP = 0.02f
     private const val HANDLE_HIT_RADIUS_PX = 42f
 
     /**
@@ -74,8 +76,8 @@ object CoordinateMapper {
     }
 
     /**
-     * Applies simultaneous 2-finger pinch zoom and midpoint pan smoothly while keeping
-     * scale bounded and optional snapping responsive.
+     * Applies simultaneous 2-finger pinch zoom and midpoint pan smoothly while respecting
+     * [NormalizedTransform.aspectLocked] and optional snapping.
      */
     fun applyPinchAndPan(
         current: NormalizedTransform,
@@ -84,19 +86,35 @@ object CoordinateMapper {
         panDeltaYPx: Float,
         viewport: PreviewViewportFrame,
         snapEnabled: Boolean,
+        zoomXFactor: Float = zoomFactor,
+        zoomYFactor: Float = zoomFactor,
         threshold: Float = DEFAULT_SNAP_THRESHOLD,
     ): SnapMutationResult {
         if (viewport.widthPx <= 1f || viewport.heightPx <= 1f) {
             return SnapMutationResult(current, SnapGuideState.NONE)
         }
-        val nextScale = (current.scale * zoomFactor).coerceIn(MIN_SCALE, MAX_SCALE)
+        val nextScaleX: Float
+        val nextScaleY: Float
+        if (current.aspectLocked) {
+            nextScaleX = clampScale(current.scaleX * zoomFactor)
+            nextScaleY = clampScale(current.scaleY * zoomFactor)
+        } else {
+            nextScaleX = clampScale(current.scaleX * zoomXFactor)
+            nextScaleY = clampScale(current.scaleY * zoomYFactor)
+        }
         val rawX = (current.x + panDeltaXPx / viewport.widthPx).coerceIn(-1.5f, 1.5f)
         val rawY = (current.y + panDeltaYPx / viewport.heightPx).coerceIn(-1.5f, 1.5f)
-        return resolveSnap(current.copy(x = rawX, y = rawY, scale = nextScale), snapEnabled, threshold)
+        return resolveSnap(
+            current.copy(x = rawX, y = rawY, scaleX = nextScaleX, scaleY = nextScaleY),
+            snapEnabled,
+            threshold,
+        )
     }
 
     /**
-     * Scales a clip proportionally when dragging one of the 4 neon corner handles.
+     * Scales a clip when dragging one of the 4 neon corner handles.
+     * - If [NormalizedTransform.aspectLocked] is true, scales [scaleX] and [scaleY] proportionally.
+     * - If unlocked, adjusts [scaleX] and [scaleY] independently along the clip's local axes.
      */
     fun applyCornerResize(
         current: NormalizedTransform,
@@ -108,15 +126,86 @@ object CoordinateMapper {
     ): SnapMutationResult {
         val cx = viewport.centerXPx + current.x * viewport.widthPx
         val cy = viewport.centerYPx + current.y * viewport.heightPx
-        val startDist = max(16f, hypot(startPointerXPx - cx, startPointerYPx - cy))
-        val curDist = max(16f, hypot(pointerXPx - cx, pointerYPx - cy))
-        val nextScale = (current.scale * (curDist / startDist)).coerceIn(MIN_SCALE, MAX_SCALE)
-        return SnapMutationResult(current.copy(scale = nextScale), SnapGuideState.NONE)
+
+        if (current.aspectLocked) {
+            val startDist = max(16f, hypot(startPointerXPx - cx, startPointerYPx - cy))
+            val curDist = max(16f, hypot(pointerXPx - cx, pointerYPx - cy))
+            val ratio = curDist / startDist
+            val nextScaleX = clampScale(current.scaleX * ratio)
+            val nextScaleY = clampScale(current.scaleY * ratio)
+            return SnapMutationResult(
+                transform = current.copy(scaleX = nextScaleX, scaleY = nextScaleY),
+                guides = SnapGuideState.NONE,
+            )
+        }
+
+        // Non-uniform resize along rotated clip axes
+        val rad = Math.toRadians(-current.rotationDeg.toDouble())
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+
+        val startDx = startPointerXPx - cx
+        val startDy = startPointerYPx - cy
+        val curDx = pointerXPx - cx
+        val curDy = pointerYPx - cy
+
+        val startLocalX = max(12f, abs(startDx * c - startDy * s))
+        val startLocalY = max(12f, abs(startDx * s + startDy * c))
+        val curLocalX = max(12f, abs(curDx * c - curDy * s))
+        val curLocalY = max(12f, abs(curDx * s + curDy * c))
+
+        val nextScaleX = clampScale(current.scaleX * (curLocalX / startLocalX))
+        val nextScaleY = clampScale(current.scaleY * (curLocalY / startLocalY))
+
+        return SnapMutationResult(
+            transform = current.copy(scaleX = nextScaleX, scaleY = nextScaleY),
+            guides = SnapGuideState.NONE,
+        )
+    }
+
+    /**
+     * Applies fine-tune micro-nudge increments for pixel-accurate touch positioning & sizing.
+     */
+    fun applyMicroNudge(
+        current: NormalizedTransform,
+        deltaNormX: Float = 0f,
+        deltaNormY: Float = 0f,
+        deltaScale: Float = 0f,
+        snapEnabled: Boolean = true,
+    ): SnapMutationResult {
+        val nextX = (current.x + deltaNormX).coerceIn(-1.5f, 1.5f)
+        val nextY = (current.y + deltaNormY).coerceIn(-1.5f, 1.5f)
+        val nextScaleX = clampScale(current.scaleX + deltaScale)
+        val nextScaleY = if (current.aspectLocked) {
+            val ratio = if (current.scaleX > 0.001f) nextScaleX / current.scaleX else 1f
+            clampScale(current.scaleY * ratio)
+        } else {
+            clampScale(current.scaleY + deltaScale)
+        }
+        return resolveSnap(
+            transform = current.copy(
+                x = nextX,
+                y = nextY,
+                scaleX = nextScaleX,
+                scaleY = nextScaleY,
+            ),
+            snapEnabled = snapEnabled,
+        )
+    }
+
+    /**
+     * Resets clip position & scale to exact canvas center at 1.0x while preserving opacity & lock flag.
+     */
+    fun resetToCenter(current: NormalizedTransform): NormalizedTransform {
+        return NormalizedTransform.centered(
+            opacity = current.opacity,
+            aspectLocked = current.aspectLocked,
+        )
     }
 
     /**
      * Snaps X/Y either to canvas center (0f) or flush against any of the 4 outer edges
-     * based on the clip's scaled half-width / half-height (`scale * 0.5f`).
+     * based on the clip's scaled half-width / half-height.
      */
     fun resolveSnap(
         transform: NormalizedTransform,
@@ -125,11 +214,12 @@ object CoordinateMapper {
     ): SnapMutationResult {
         if (!snapEnabled) return SnapMutationResult(transform, SnapGuideState.NONE)
 
-        val halfExtent = (transform.scale * 0.5f).coerceAtLeast(0.05f)
-        val leftSnapTarget = -0.5f + halfExtent
-        val rightSnapTarget = 0.5f - halfExtent
-        val topSnapTarget = -0.5f + halfExtent
-        val bottomSnapTarget = 0.5f - halfExtent
+        val halfExtentX = (transform.scaleX * 0.5f).coerceAtLeast(0.05f)
+        val halfExtentY = (transform.scaleY * 0.5f).coerceAtLeast(0.05f)
+        val leftSnapTarget = -0.5f + halfExtentX
+        val rightSnapTarget = 0.5f - halfExtentX
+        val topSnapTarget = -0.5f + halfExtentY
+        val bottomSnapTarget = 0.5f - halfExtentY
 
         var x = transform.x
         var y = transform.y
@@ -237,8 +327,8 @@ object CoordinateMapper {
         val dy = touchYPx - cy
         val localX = dx * c - dy * s
         val localY = dx * s + dy * c
-        val halfW = (viewport.widthPx * transform.scale) * 0.5f
-        val halfH = (viewport.heightPx * transform.scale) * 0.5f
+        val halfW = (viewport.widthPx * transform.scaleX) * 0.5f
+        val halfH = (viewport.heightPx * transform.scaleY) * 0.5f
         return abs(localX) <= halfW && abs(localY) <= halfH
     }
 
@@ -251,8 +341,8 @@ object CoordinateMapper {
     ): FloatArray {
         val cx = viewport.centerXPx + transform.x * viewport.widthPx
         val cy = viewport.centerYPx + transform.y * viewport.heightPx
-        val hw = (viewport.widthPx * transform.scale) * 0.5f
-        val hh = (viewport.heightPx * transform.scale) * 0.5f
+        val hw = (viewport.widthPx * transform.scaleX) * 0.5f
+        val hh = (viewport.heightPx * transform.scaleY) * 0.5f
         val rad = Math.toRadians(transform.rotationDeg.toDouble())
         val c = cos(rad).toFloat()
         val s = sin(rad).toFloat()
@@ -289,8 +379,8 @@ object CoordinateMapper {
             aspectFitY = 1f
         }
 
-        val sx = transform.scale * aspectFitX
-        val sy = transform.scale * aspectFitY
+        val sx = transform.scaleX * aspectFitX
+        val sy = transform.scaleY * aspectFitY
         val rad = Math.toRadians(-transform.rotationDeg.toDouble())
         val c = cos(rad).toFloat()
         val s = sin(rad).toFloat()

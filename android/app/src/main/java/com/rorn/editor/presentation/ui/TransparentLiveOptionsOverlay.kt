@@ -1,8 +1,12 @@
 package com.rorn.editor.presentation.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -22,24 +28,36 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rorn.editor.domain.model.LivePresetOption
+import com.rorn.editor.domain.model.PresetFilterCategory
 import com.rorn.editor.domain.model.StudioPresetCatalog
 import com.rorn.editor.presentation.theme.RornNeonPalette
+import kotlin.math.roundToInt
 
 /**
  * Transparent / translucent dark glass options grid hovering cleanly along the bottom of the
- * live OpenGL video preview so editors can tap rapidly between LUTs & grades while playback runs.
+ * live OpenGL video preview so editors can:
+ * - Filter presets rapidly by category pills (All, Cinema, Film, Vintage)
+ * - Blend preset strength live (0%–100%) with zero shader recompilation
+ * - Press-and-hold "HOLD BYPASS" to temporarily compare Original vs active grade, snapping back on release.
  */
 @Composable
 fun TransparentLiveOptionsOverlay(
     selectedPresetId: String,
+    selectedCategory: PresetFilterCategory,
+    presetIntensity: Float,
+    isBypassing: Boolean,
     presets: List<LivePresetOption> = StudioPresetCatalog.PRESETS,
+    onSelectCategory: (PresetFilterCategory) -> Unit,
     onSelectPreset: (LivePresetOption) -> Unit,
+    onIntensityChanged: (Float) -> Unit,
+    onHoldBypassChanged: (Boolean) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -47,42 +65,133 @@ fun TransparentLiveOptionsOverlay(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(RornNeonPalette.PureBlack.copy(alpha = 0.42f))
+            .background(RornNeonPalette.PureBlack.copy(alpha = 0.44f))
             .border(
                 width = 1.dp,
-                color = RornNeonPalette.NeonBlue.copy(alpha = 0.42f),
+                color = RornNeonPalette.NeonBlue.copy(alpha = 0.45f),
                 shape = RoundedCornerShape(14.dp),
             )
             .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        // Header Row: Category Pills + Hold-to-Compare Bypass + Close
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "LIVE LOOKS · TAP TO COMPARE",
-                color = RornNeonPalette.NeonCyan,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
-            )
-            Text(
-                text = "CLOSE",
-                color = RornNeonPalette.HudTextPrimary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(RornNeonPalette.PureBlack.copy(alpha = 0.5f))
-                    .border(1.dp, RornNeonPalette.DockBorder, RoundedCornerShape(6.dp))
-                    .clickable(onClick = onClose)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PresetFilterCategory.entries.forEach { category ->
+                    val active = category == selectedCategory
+                    Text(
+                        text = category.label.uppercase(),
+                        color = if (active) RornNeonPalette.PureBlack else RornNeonPalette.HudTextPrimary,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (active) RornNeonPalette.NeonCyan
+                                else RornNeonPalette.PureBlack.copy(alpha = 0.55f),
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (active) RornNeonPalette.NeonCyan else RornNeonPalette.DockBorder,
+                                shape = RoundedCornerShape(6.dp),
+                            )
+                            .clickable { onSelectCategory(category) }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Hold-to-compare Original / Bypass pill
+                Text(
+                    text = if (isBypassing) "ORIGINAL" else "HOLD BYPASS",
+                    color = if (isBypassing) RornNeonPalette.PureBlack else RornNeonPalette.NeonCyan,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (isBypassing) RornNeonPalette.NeonCyan
+                            else RornNeonPalette.PureBlack.copy(alpha = 0.55f),
+                        )
+                        .border(1.dp, RornNeonPalette.NeonCyan.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                onHoldBypassChanged(true)
+                                waitForUpOrCancellation()
+                                onHoldBypassChanged(false)
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+
+                Text(
+                    text = "CLOSE",
+                    color = RornNeonPalette.HudTextPrimary,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(RornNeonPalette.PureBlack.copy(alpha = 0.55f))
+                        .border(1.dp, RornNeonPalette.DockBorder, RoundedCornerShape(6.dp))
+                        .clickable(onClick = onClose)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
         }
 
+        // Compact Transparent Strength / Intensity Slider (0%–100%) when a look is active
+        AnimatedVisibility(visible = selectedPresetId != "none") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "STRENGTH",
+                    color = RornNeonPalette.NeonBlue,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Slider(
+                    value = presetIntensity.coerceIn(0f, 1f),
+                    onValueChange = onIntensityChanged,
+                    colors = SliderDefaults.colors(
+                        thumbColor = RornNeonPalette.NeonCyan,
+                        activeTrackColor = RornNeonPalette.NeonCyan,
+                        inactiveTrackColor = RornNeonPalette.DockBorder.copy(alpha = 0.7f),
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${(presetIntensity * 100f).roundToInt()}%",
+                    color = RornNeonPalette.NeonCyan,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+
+        // Preset Cards Carousel
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(horizontal = 2.dp),
@@ -109,7 +218,7 @@ fun TransparentLiveOptionsOverlay(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(26.dp)
+                            .height(24.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(
                                 Brush.linearGradient(
@@ -117,7 +226,7 @@ fun TransparentLiveOptionsOverlay(
                                         Color(preset.accentHex).copy(alpha = 0.72f),
                                         RornNeonPalette.PureBlack.copy(alpha = 0.85f),
                                     ),
-                                )
+                                ),
                             ),
                     ) {
                         Text(

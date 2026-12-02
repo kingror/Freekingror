@@ -7,17 +7,38 @@ package com.rorn.editor.domain.model
  * Coordinate convention:
  * - [x], [y]: offset from canvas center in normalized viewport units where
  *   +1.0f = full canvas width / height right / down, 0.0f = exact center.
- * - [scale]: uniform scale factor relative to "fit-inside-viewport" baseline (1.0f).
+ * - [scaleX], [scaleY]: scale factors relative to "fit-inside-viewport" baseline (1.0f).
+ *   When [aspectLocked] is true, [scaleX] and [scaleY] scale proportionally.
  * - [rotationDeg]: clockwise rotation in degrees.
  * - [opacity]: alpha multiplier [0.0f .. 1.0f].
  */
 data class NormalizedTransform(
     val x: Float = 0f,
     val y: Float = 0f,
-    val scale: Float = 1f,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
     val rotationDeg: Float = 0f,
     val opacity: Float = 1f,
-)
+    val aspectLocked: Boolean = true,
+) {
+    /** Average scale helper for compact HUD readouts. */
+    val uniformScale: Float get() = (scaleX + scaleY) * 0.5f
+
+    companion object {
+        fun centered(
+            opacity: Float = 1f,
+            aspectLocked: Boolean = true,
+        ): NormalizedTransform = NormalizedTransform(
+            x = 0f,
+            y = 0f,
+            scaleX = 1f,
+            scaleY = 1f,
+            rotationDeg = 0f,
+            opacity = opacity,
+            aspectLocked = aspectLocked,
+        )
+    }
+}
 
 /**
  * Viewport rectangle of the active aspect-ratio preview frame inside GLSurfaceView / Compose Canvas.
@@ -80,9 +101,47 @@ data class PreviewLayerSpec(
     val sourceOffsetMs: Long,
     val mediaAspectRatio: Float,
     val transform: NormalizedTransform,
-)
+) {
+    val endMs: Long get() = startMs + durationMs
+}
 
 data class SnapMutationResult(
     val transform: NormalizedTransform,
     val guides: SnapGuideState,
+)
+
+/**
+ * Timestamped beat or edit marker dropped onto the offline timeline on tap.
+ */
+data class TimelineMarker(
+    val id: String,
+    val projectId: String,
+    val timestampMs: Long,
+    val label: String = "BEAT",
+    val colorHex: Long = 0xFF00FFFF,
+)
+
+/**
+ * In-Out loop region for repeated playback of specific edits, transitions, or color grades.
+ */
+data class LoopRegion(
+    val inMs: Long = 0L,
+    val outMs: Long = 0L,
+    val enabled: Boolean = false,
+) {
+    val isValid: Boolean get() = outMs > inMs + MIN_LOOP_SPAN_MS
+
+    companion object {
+        const val MIN_LOOP_SPAN_MS = 250L
+    }
+}
+
+data class ProjectEditorMetadata(
+    val projectId: String,
+    val selectedPresetId: String = "none",
+    val presetIntensity: Float = 1f,
+    val rippleModeEnabled: Boolean = true,
+    val loopRegion: LoopRegion = LoopRegion(),
+    val lastSavedRevision: Long = 0L,
+    val lastSavedAtMs: Long = 0L,
 )
