@@ -222,13 +222,109 @@ export async function requestAutoMatchedPermissions(
   const caps = Array.from(new Set(runtime.requiredPermissions.map((p) => p.capability)));
   for (const cap of caps) {
     // Request only OS-appropriate runtime permissions without adding extra manual prompts
-    if (cap === 'persistentStorage' || cap === 'notifications') {
-      await requestRuntimePermission(cap);
-    } else {
-      await requestRuntimePermission(cap);
-    }
+    await requestRuntimePermission(cap);
   }
   return queryBrowserPermissionsState();
+}
+
+export interface SequentialPermissionQueueState {
+  apiLevel: number;
+  isAndroid: boolean;
+  permissions: AndroidPermissionSpec[];
+  currentIndex: number;
+  decisions: Record<string, RuntimePermissionState>;
+  completed: boolean;
+}
+
+export interface PermissionReadinessSummary {
+  totalCount: number;
+  grantedCount: number;
+  deniedCount: number;
+  pendingCount: number;
+  readyForEditing: boolean;
+  readyForExport: boolean;
+}
+
+/**
+ * Builds an ordered queue of permissions that still require user confirmation on startup,
+ * skipping any already-granted permissions so native dialogs appear one-by-one sequentially.
+ */
+export function buildSequentialPermissionQueue(
+  runtime: DetectedAndroidRuntime,
+  initialSnapshot?: Partial<BrowserPermissionSnapshot>
+): SequentialPermissionQueueState {
+  const decisions: Record<string, RuntimePermissionState> = {};
+  const pending: AndroidPermissionSpec[] = [];
+
+  for (const perm of runtime.requiredPermissions) {
+    const existing = initialSnapshot?.[perm.capability];
+    if (existing === 'granted') {
+      decisions[perm.id] = 'granted';
+    } else {
+      pending.push(perm);
+    }
+  }
+
+  return {
+    apiLevel: runtime.apiLevel,
+    isAndroid: runtime.isAndroid,
+    permissions: pending,
+    currentIndex: 0,
+    decisions,
+    completed: pending.length === 0,
+  };
+}
+
+/**
+ * Records the decision for the active permission step and advances sequentially
+ * to the next unresolved permission without navigating to a separate screen.
+ */
+export function resolveNextSequentialPermission(
+  state: SequentialPermissionQueueState,
+  permissionId: string,
+  outcome: RuntimePermissionState
+): SequentialPermissionQueueState {
+  const nextDecisions: Record<string, RuntimePermissionState> = {
+    ...state.decisions,
+    [permissionId]: outcome,
+  };
+  const nextIndex = state.currentIndex + 1;
+  const completed = nextIndex >= state.permissions.length;
+  return {
+    ...state,
+    decisions: nextDecisions,
+    currentIndex: completed ? state.permissions.length : nextIndex,
+    completed,
+  };
+}
+
+export function computePermissionReadiness(
+  state: SequentialPermissionQueueState
+): PermissionReadinessSummary {
+  const totalCount = state.permissions.length;
+  let grantedCount = 0;
+  let deniedCount = 0;
+
+  for (const perm of state.permissions) {
+    const d = state.decisions[perm.id];
+    if (d === 'granted') grantedCount += 1;
+    else if (d === 'denied') deniedCount += 1;
+  }
+
+  const pendingCount = Math.max(0, totalCount - grantedCount - deniedCount);
+  const videoPerm = state.permissions.find((p) => p.capability === 'videoStorage');
+  const writePerm = state.permissions.find((p) => p.capability === 'persistentStorage');
+  const videoGranted = !videoPerm || state.decisions[videoPerm.id] === 'granted';
+  const writeGranted = !writePerm || state.decisions[writePerm.id] === 'granted';
+
+  return {
+    totalCount,
+    grantedCount,
+    deniedCount,
+    pendingCount,
+    readyForEditing: videoGranted,
+    readyForExport: videoGranted && writeGranted,
+  };
 }
 
 export function clampAndroidApiLevel(apiLevel: number): number {

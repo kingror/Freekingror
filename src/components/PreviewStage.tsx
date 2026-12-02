@@ -5,52 +5,66 @@ import {
   ChevronLeft,
   ChevronRight,
   Crosshair,
-  Droplets,
+  Crown,
+  Expand,
   Grid,
+  Magnet,
   Maximize2,
   Minimize2,
+  Palette,
   Pause,
   Pipette,
   Play,
   Repeat,
   RotateCcw,
   Scissors,
+  ShieldCheck,
+  Shrink,
   SkipBack,
+  SlidersHorizontal,
+  Wand2,
+  X,
 } from 'lucide-react';
 import type {
   AspectRatio,
-  BlurRegionConfig,
-  BlurType,
   ClipGroup,
   MediaAsset,
   TimelineClip,
   TimelineTrack,
   TransitionType,
+  VfxConfig,
 } from '../types/editor';
 import { MediaElementCache, renderCompositeFrame } from '../engine/compositor';
 import { planAheadOfTimeDecodeTargets } from '../engine/framePreloader';
-import { rgbToHex, type HistogramData } from '../engine/colorEngine';
 import {
-  BLUR_TYPE_OPTIONS,
-  getBlurTypeMeta,
-  resolveBlurType,
-} from '../engine/blurEngine';
+  LUT_PRESETS,
+  buildCanvasFilterString,
+  rgbToHex,
+  type HistogramData,
+} from '../engine/colorEngine';
 import {
-  DEFAULT_BLUR_REGION,
+  DEFAULT_COLOR_GRADE,
+  DEFAULT_VFX,
   clamp,
   evaluateClipEffectiveTransform,
   formatTimecode,
-  getCanvasDimensions,
-  resizeBlurRegionFromHandle,
-  type BlurRegionDragHandle,
 } from '../engine/timelineMath';
 import {
+  EMPTY_SNAP_GUIDES,
   computeGizmoDragUpdate,
+  computePinchTransformUpdate,
   getClipCanvasBox,
   hitTestPreviewPoint,
+  screenPointToCanvasPoint,
+  type SnapGuidesState,
 } from '../engine/previewGizmo';
+import {
+  resolvePreviewRenderDimensions,
+  shouldEmitThrottledFrame,
+} from '../engine/previewPerformance';
 import type { LiveAudioLevelSnapshot } from '../engine/audioEngine';
 import { captureCanvasThumbnailDataUrl } from '../engine/projectStorage';
+import type { WatermarkSettings } from '../engine/watermark';
 import { HistogramScope } from './HistogramScope';
 
 interface PreviewStageProps {
@@ -69,6 +83,8 @@ interface PreviewStageProps {
   eyedropperActive: boolean;
   showSafeMargins: boolean;
   showScopes: boolean;
+  previewExpanded?: boolean;
+  onTogglePreviewExpanded?: () => void;
   getLiveAudioLevels?: () => LiveAudioLevelSnapshot;
   onTogglePlay: () => void;
   onChangePlaybackRate: (rate: number) => void;
@@ -90,7 +106,16 @@ interface PreviewStageProps {
   onCancelEyedropper: () => void;
   previewLutOverride?: { clipId: string; lutId: string } | null;
   previewTransitionOverride?: { clipId: string; type: TransitionType; progress: number } | null;
+  onApplyLut?: (lutId: string) => void;
+  onPreviewLutHover?: (lutId: string | null) => void;
+  onApplyVfx?: (key: keyof VfxConfig, intensity: number) => void;
+  onResetColorGrade?: () => void;
   preferProxy?: boolean;
+  showWatermark?: boolean;
+  watermarkUnlocked?: boolean;
+  watermarkSettings?: WatermarkSettings;
+  onRequestWatermarkAction?: () => void;
+  onOpenWatermarkSettings?: () => void;
   captureThumbnailRef?: React.MutableRefObject<(() => string | undefined) | null>;
 }
 
@@ -112,6 +137,8 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
   eyedropperActive,
   showSafeMargins,
   showScopes,
+  previewExpanded = false,
+  onTogglePreviewExpanded,
   getLiveAudioLevels,
   onTogglePlay,
   onChangePlaybackRate,
@@ -123,32 +150,36 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
   onSelectClip,
   onOpenTextEditor,
   onOpenEmojiEditor,
-  onUpdateClip,
   onTransformSelectedClip,
   onCommitClipHistory,
   onPickChromaColor,
   onCancelEyedropper,
   previewLutOverride = null,
   previewTransitionOverride = null,
+  onApplyLut,
+  onPreviewLutHover,
+  onApplyVfx,
+  onResetColorGrade,
   preferProxy = true,
+  showWatermark = true,
+  watermarkUnlocked = false,
+  watermarkSettings,
+  onRequestWatermarkAction,
+  onOpenWatermarkSettings,
   captureThumbnailRef,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameBoxRef = useRef<HTMLDivElement>(null);
   const [histogram, setHistogram] = useState<HistogramData | null>(null);
   const [renderTick, setRenderTick] = useState(0);
-  const [snapGuides, setSnapGuides] = useState<{ x: boolean; y: boolean }>({ x: false, y: false });
-  const [blurEditActive, setBlurEditActive] = useState(false);
-  const [blurDrag, setBlurDrag] = useState<{
-    clipId: string;
-    handle: BlurRegionDragHandle;
-    startClientX: number;
-    startClientY: number;
-    origRegion: BlurRegionConfig;
-    preDragClips: TimelineClip[];
-    didMutate: boolean;
-  } | null>(null);
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [snapGuides, setSnapGuides] = useState<SnapGuidesState>(EMPTY_SNAP_GUIDES);
+  const [liveOptionsOpen, setLiveOptionsOpen] = useState(false);
+  const [liveOptionsMode, setLiveOptionsMode] = useState<'luts' | 'vfx'>('luts');
+  const [liveOptionsCategory, setLiveOptionsCategory] = useState<string>('All');
+  const [viewportBox, setViewportBox] = useState<{ w: number; h: number }>({ w: 1080, h: 600 });
   const [vuLevel, setVuLevel] = useState<LiveAudioLevelSnapshot>({
     rms: 0,
     peak: 0,
@@ -164,11 +195,74 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     origTransform: { x: number; y: number; scale: number; rotation: number };
     origCenterX: number;
     origCenterY: number;
+    boxWidth: number;
+    boxHeight: number;
     preDragClips: TimelineClip[];
     didMutate: boolean;
   } | null>(null);
 
-  const dims = getCanvasDimensions(aspectRatio, 960);
+  const pinchGestureRef = useRef<{
+    clipId: string;
+    startDistPx: number;
+    startMidCanvasX: number;
+    startMidCanvasY: number;
+    origTransform: { x: number; y: number; scale: number; rotation: number };
+    baseBoxWidth: number;
+    baseBoxHeight: number;
+    preDragClips: TimelineClip[];
+    didMutate: boolean;
+  } | null>(null);
+  const [isPinchingPreview, setIsPinchingPreview] = useState(false);
+
+  const isInteracting = Boolean(canvasDrag || isPinchingPreview);
+  const deviceMemoryGb =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+      : undefined;
+
+  useEffect(() => {
+    const el = frameBoxRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      const nextW = Math.floor(rect.width);
+      const nextH = Math.floor(rect.height);
+      setViewportBox((prev) =>
+        Math.abs(nextW - prev.w) > 2 || Math.abs(nextH - prev.h) > 2
+          ? { w: nextW, h: nextH }
+          : prev
+      );
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  const dims = useMemo(
+    () =>
+      resolvePreviewRenderDimensions({
+        aspectRatio,
+        isInteracting,
+        isPlaying,
+        viewportCssWidth: viewportBox.w,
+        deviceMemoryGb,
+      }),
+    [aspectRatio, isInteracting, isPlaying, viewportBox.w, deviceMemoryGb]
+  );
+
+  const fittedFrameSize = useMemo(() => {
+    const bw = Math.max(1, viewportBox.w);
+    const bh = Math.max(1, viewportBox.h);
+    const targetAspect = dims.width / Math.max(1, dims.height);
+    if (bw / bh > targetAspect) {
+      const h = bh;
+      const w = Math.floor(h * targetAspect);
+      return { w, h };
+    }
+    const w = bw;
+    const h = Math.floor(w / targetAspect);
+    return { w, h };
+  }, [viewportBox.w, viewportBox.h, dims.width, dims.height]);
 
   // Ordered bottom-to-top compositing visual clips active at current playhead
   const activeVisualClips = useMemo(() => {
@@ -196,20 +290,33 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     playhead >= selectedClip!.startTime &&
     playhead <= selectedClip!.startTime + selectedClip!.duration;
 
-  // Real Web Audio Analyser VU telemetry
+  const getLiveAudioLevelsRef = useRef(getLiveAudioLevels);
+  getLiveAudioLevelsRef.current = getLiveAudioLevels;
+
+  // Real Web Audio Analyser VU telemetry (throttled cleanly to ~20Hz so UI never jitters)
   useEffect(() => {
-    if (!isPlaying || !getLiveAudioLevels) {
-      setVuLevel({ rms: 0, peak: 0, peakDb: -Infinity, clipping: false });
+    const readLevels = getLiveAudioLevelsRef.current;
+    if (!isPlaying || !readLevels) {
+      setVuLevel((prev) =>
+        prev.rms === 0 && prev.peak === 0 && !prev.clipping && prev.peakDb === -Infinity
+          ? prev
+          : { rms: 0, peak: 0, peakDb: -Infinity, clipping: false }
+      );
       return;
     }
     let raf = 0;
-    const poll = () => {
-      setVuLevel(getLiveAudioLevels());
+    let lastEmit = 0;
+    const poll = (now: number) => {
+      const fn = getLiveAudioLevelsRef.current;
+      if (fn && shouldEmitThrottledFrame(lastEmit, now, 50)) {
+        lastEmit = now;
+        setVuLevel(fn());
+      }
       raf = requestAnimationFrame(poll);
     };
     raf = requestAnimationFrame(poll);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, getLiveAudioLevels]);
+  }, [isPlaying]);
 
   const lastPrewarmAtRef = useRef<number>(0);
   const playbackFrameCounterRef = useRef<number>(0);
@@ -227,11 +334,12 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     selectedClipId: selectedClip?.id ?? null,
     isSelectedVisualActive,
     eyedropperActive,
-    blurEditActive,
     snapGuides,
     previewLutOverride,
     previewTransitionOverride,
     preferProxy,
+    showWatermark,
+    watermarkSettings,
     width: dims.width,
     height: dims.height,
   });
@@ -249,19 +357,20 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     selectedClipId: selectedClip?.id ?? null,
     isSelectedVisualActive,
     eyedropperActive,
-    blurEditActive,
     snapGuides,
     previewLutOverride,
     previewTransitionOverride,
     preferProxy,
+    showWatermark,
+    watermarkSettings,
     width: dims.width,
     height: dims.height,
   };
 
-  // Ahead-of-time multi-track frame decoder prewarm (throttled during playback, immediate on seek/scrub)
+  // Ahead-of-time multi-track frame decoder prewarm (throttled cleanly to 420ms during playback, immediate on seek/scrub)
   useEffect(() => {
     const now = performance.now();
-    if (isPlaying && now - lastPrewarmAtRef.current < 120) {
+    if (isPlaying && now - lastPrewarmAtRef.current < 420) {
       return;
     }
     lastPrewarmAtRef.current = now;
@@ -321,7 +430,8 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
         previewLutOverride: args.previewLutOverride,
         previewTransitionOverride: args.previewTransitionOverride,
         preferProxy: args.preferProxy,
-        onAssetLoad: () => setRenderTick((n) => n + 1),
+        showWatermark: args.showWatermark,
+        watermarkSettings: args.watermarkSettings,
       });
 
       if (shouldSampleScopes && hist) {
@@ -350,7 +460,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       }
       vfcHandles.clear();
     };
-  }, [isPlaying, cache, renderTick]);
+  }, [isPlaying, cache]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -373,12 +483,14 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       showSafeMargins,
       computeHistogram: shouldSampleScopes,
       selectedClipId: selectedClip?.id ?? null,
-      showSelectionBox: !isPlaying && !eyedropperActive && !blurEditActive && isSelectedVisualActive,
+      showSelectionBox: !isPlaying && !eyedropperActive && isSelectedVisualActive,
       snapGuides,
       previewLutOverride,
       previewTransitionOverride,
       preferProxy,
-      onAssetLoad: () => setRenderTick((n) => n + 1),
+      showWatermark,
+      watermarkSettings,
+      onAssetLoad: isPlaying ? undefined : () => setRenderTick((n) => n + 1),
     });
 
     if (shouldSampleScopes && hist) {
@@ -397,11 +509,12 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     selectedClip?.id,
     isSelectedVisualActive,
     eyedropperActive,
-    blurEditActive,
     snapGuides,
     previewLutOverride,
     previewTransitionOverride,
     preferProxy,
+    showWatermark,
+    watermarkSettings,
     dims.width,
     dims.height,
     renderTick,
@@ -436,6 +549,8 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             previewLutOverride,
             previewTransitionOverride,
             preferProxy: false,
+            showWatermark,
+            watermarkSettings,
           });
           const captured = captureCanvasThumbnailDataUrl(tempCanvas, 320, 0.74);
           if (captured) return captured;
@@ -460,16 +575,20 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     cache,
     previewLutOverride,
     previewTransitionOverride,
+    showWatermark,
+    watermarkSettings,
   ]);
 
   const toCanvasCoords = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return { px: 0, py: 0 };
-    const rect = canvas.getBoundingClientRect();
-    return {
-      px: ((clientX - rect.left) / Math.max(1, rect.width)) * dims.width,
-      py: ((clientY - rect.top) / Math.max(1, rect.height)) * dims.height,
-    };
+    return screenPointToCanvasPoint(
+      clientX,
+      clientY,
+      canvas.getBoundingClientRect(),
+      dims.width,
+      dims.height
+    );
   };
 
   const handleFullscreen = () => {
@@ -483,16 +602,22 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
   };
 
   const handleSnapshotFrame = () => {
+    const snapDims = resolvePreviewRenderDimensions({
+      aspectRatio,
+      isInteracting: false,
+      isPlaying: false,
+      config: { fullLongEdge: 1280 },
+    });
     const snapCanvas = document.createElement('canvas');
-    snapCanvas.width = dims.width;
-    snapCanvas.height = dims.height;
+    snapCanvas.width = snapDims.width;
+    snapCanvas.height = snapDims.height;
     const snapCtx = snapCanvas.getContext('2d');
     if (!snapCtx) return;
 
     renderCompositeFrame({
       ctx: snapCtx,
-      width: dims.width,
-      height: dims.height,
+      width: snapDims.width,
+      height: snapDims.height,
       playhead,
       clips,
       tracks,
@@ -501,6 +626,8 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       cache,
       isPlaying: false,
       preferProxy: false,
+      showWatermark,
+      watermarkSettings,
       showSafeMargins: false,
       computeHistogram: false,
       showSelectionBox: false,
@@ -518,6 +645,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pinchGestureRef.current) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const { px, py } = toCanvasCoords(e.clientX, e.clientY);
@@ -547,7 +675,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       playhead,
       activeClipsBottomToTop: activeVisualClips,
       selectedClipId: selectedClip?.id ?? null,
-      handleRadius: 24,
+      handleRadius: e.pointerType === 'touch' ? 30 : 24,
       tracks,
       groups,
     });
@@ -583,7 +711,11 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       groups
     );
 
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without active pointerId
+    }
     setCanvasDrag({
       clipId: targetClip.id,
       mode,
@@ -597,13 +729,15 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       },
       origCenterX: box.cx,
       origCenterY: box.cy,
+      boxWidth: box.boxW,
+      boxHeight: box.boxH,
       preDragClips: clips,
       didMutate: false,
     });
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!canvasDrag || !canvasRef.current) return;
+    if (pinchGestureRef.current || !canvasDrag || !canvasRef.current) return;
     const { px, py } = toCanvasCoords(e.clientX, e.clientY);
     const update = computeGizmoDragUpdate({
       mode: canvasDrag.mode,
@@ -616,9 +750,18 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       currCanvasY: py,
       width: dims.width,
       height: dims.height,
-      snapToCenter: true,
+      boxWidth: canvasDrag.boxWidth,
+      boxHeight: canvasDrag.boxHeight,
+      snapToCenter: snapEnabled,
     });
-    setSnapGuides({ x: update.snapX, y: update.snapY });
+    setSnapGuides({
+      x: update.snapX,
+      y: update.snapY,
+      leftEdge: update.snapLeftEdge,
+      rightEdge: update.snapRightEdge,
+      topEdge: update.snapTopEdge,
+      bottomEdge: update.snapBottomEdge,
+    });
     setCanvasDrag((prev) => (prev ? { ...prev, didMutate: true } : null));
     onTransformSelectedClip(canvasDrag.clipId, update.patch);
   };
@@ -628,7 +771,145 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
       onCommitClipHistory(canvasDrag.preDragClips);
     }
     setCanvasDrag(null);
-    setSnapGuides({ x: false, y: false });
+    setSnapGuides(EMPTY_SNAP_GUIDES);
+  };
+
+  // Multi-touch 2-finger pinch-to-scale & midpoint pan directly on the preview canvas
+  const handleCanvasTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (isPlaying || eyedropperActive || e.touches.length < 2) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const p1 = screenPointToCanvasPoint(
+      e.touches[0].clientX,
+      e.touches[0].clientY,
+      rect,
+      dims.width,
+      dims.height
+    );
+    const p2 = screenPointToCanvasPoint(
+      e.touches[1].clientX,
+      e.touches[1].clientY,
+      rect,
+      dims.width,
+      dims.height
+    );
+    const midX = (p1.px + p2.px) / 2;
+    const midY = (p1.py + p2.py) / 2;
+
+    const hit = hitTestPreviewPoint({
+      px: midX,
+      py: midY,
+      width: dims.width,
+      height: dims.height,
+      playhead,
+      activeClipsBottomToTop: activeVisualClips,
+      selectedClipId: selectedClip?.id ?? null,
+      handleRadius: 28,
+      tracks,
+      groups,
+    });
+    const targetClip = hit
+      ? clips.find((c) => c.id === hit.clipId) ?? selectedClip
+      : selectedClip && isSelectedVisualActive
+      ? selectedClip
+      : activeVisualClips[activeVisualClips.length - 1] ?? null;
+    if (!targetClip) return;
+
+    if (targetClip.id !== selectedClip?.id) {
+      onSelectClip(targetClip.id);
+    }
+    const localT = clamp(playhead - targetClip.startTime, 0, targetClip.duration);
+    const box = getClipCanvasBox(
+      targetClip,
+      localT,
+      dims.width,
+      dims.height,
+      tracks,
+      groups,
+      playhead
+    );
+    const tf = evaluateClipEffectiveTransform(targetClip, localT, playhead, tracks, groups);
+
+    setCanvasDrag(null);
+    setIsPinchingPreview(true);
+    pinchGestureRef.current = {
+      clipId: targetClip.id,
+      startDistPx: Math.hypot(p2.px - p1.px, p2.py - p1.py),
+      startMidCanvasX: midX,
+      startMidCanvasY: midY,
+      origTransform: {
+        x: tf.x,
+        y: tf.y,
+        scale: tf.scale,
+        rotation: tf.rotation,
+      },
+      baseBoxWidth: box.boxW,
+      baseBoxHeight: box.boxH,
+      preDragClips: clips,
+      didMutate: false,
+    };
+  };
+
+  const handleCanvasTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    const pinch = pinchGestureRef.current;
+    if (!pinch || e.touches.length < 2 || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const p1 = screenPointToCanvasPoint(
+      e.touches[0].clientX,
+      e.touches[0].clientY,
+      rect,
+      dims.width,
+      dims.height
+    );
+    const p2 = screenPointToCanvasPoint(
+      e.touches[1].clientX,
+      e.touches[1].clientY,
+      rect,
+      dims.width,
+      dims.height
+    );
+    const currMidX = (p1.px + p2.px) / 2;
+    const currMidY = (p1.py + p2.py) / 2;
+    const currDist = Math.hypot(p2.px - p1.px, p2.py - p1.py);
+
+    const out = computePinchTransformUpdate({
+      origTransform: pinch.origTransform,
+      startDistPx: pinch.startDistPx,
+      currDistPx: currDist,
+      startMidCanvasX: pinch.startMidCanvasX,
+      startMidCanvasY: pinch.startMidCanvasY,
+      currMidCanvasX: currMidX,
+      currMidCanvasY: currMidY,
+      width: dims.width,
+      height: dims.height,
+      baseBoxWidth: pinch.baseBoxWidth,
+      baseBoxHeight: pinch.baseBoxHeight,
+      snapEnabled,
+    });
+    pinch.didMutate = true;
+    setSnapGuides({
+      x: out.snapX,
+      y: out.snapY,
+      leftEdge: out.snapLeftEdge,
+      rightEdge: out.snapRightEdge,
+      topEdge: out.snapTopEdge,
+      bottomEdge: out.snapBottomEdge,
+    });
+    onTransformSelectedClip(pinch.clipId, out.patch);
+  };
+
+  const handleCanvasTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    const pinch = pinchGestureRef.current;
+    if (!pinch) return;
+    if (e.touches.length < 2) {
+      if (pinch.didMutate && onCommitClipHistory) {
+        onCommitClipHistory(pinch.preDragClips);
+      }
+      pinchGestureRef.current = null;
+      setIsPinchingPreview(false);
+      setSnapGuides(EMPTY_SNAP_GUIDES);
+    }
   };
 
   const handleCanvasDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -665,80 +946,6 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
     });
   };
 
-  const blurTargetClip = useMemo(() => {
-    if (selectedClip && selectedClip.kind !== 'audio') return selectedClip;
-    return activeVisualClips[activeVisualClips.length - 1] ?? null;
-  }, [selectedClip, activeVisualClips]);
-
-  const activeBlurRegion: BlurRegionConfig | null = blurTargetClip?.blurRegion?.enabled
-    ? blurTargetClip.blurRegion
-    : null;
-
-  const handleToggleBlurTool = () => {
-    if (!blurTargetClip || !onUpdateClip) return;
-    if (blurTargetClip.id !== selectedClip?.id) {
-      onSelectClip(blurTargetClip.id);
-    }
-    const currentlyEnabled = Boolean(blurTargetClip.blurRegion?.enabled);
-    if (!currentlyEnabled) {
-      onUpdateClip(blurTargetClip.id, (prev) => ({
-        ...prev,
-        blurRegion: prev.blurRegion
-          ? { ...prev.blurRegion, enabled: true }
-          : { ...DEFAULT_BLUR_REGION, enabled: true },
-      }));
-      setBlurEditActive(true);
-    } else {
-      setBlurEditActive((v) => !v);
-    }
-  };
-
-  const startBlurOverlayDrag = (
-    e: React.PointerEvent<HTMLElement>,
-    handle: BlurRegionDragHandle
-  ) => {
-    if (!blurTargetClip || !activeBlurRegion || isPlaying) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setBlurDrag({
-      clipId: blurTargetClip.id,
-      handle,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origRegion: activeBlurRegion,
-      preDragClips: clips,
-      didMutate: false,
-    });
-  };
-
-  const moveBlurOverlayDrag = (e: React.PointerEvent<HTMLElement>) => {
-    if (!blurDrag || !frameBoxRef.current || !onUpdateClip) return;
-    e.stopPropagation();
-    const rect = frameBoxRef.current.getBoundingClientRect();
-    const dxNorm = (e.clientX - blurDrag.startClientX) / Math.max(1, rect.width);
-    const dyNorm = (e.clientY - blurDrag.startClientY) / Math.max(1, rect.height);
-    const nextRegion = resizeBlurRegionFromHandle(
-      blurDrag.origRegion,
-      blurDrag.handle,
-      dxNorm,
-      dyNorm
-    );
-
-    setBlurDrag((prev) => (prev ? { ...prev, didMutate: true } : null));
-    onUpdateClip(blurDrag.clipId, (prev) => ({
-      ...prev,
-      blurRegion: nextRegion,
-    }));
-  };
-
-  const endBlurOverlayDrag = () => {
-    if (blurDrag?.didMutate && onCommitClipHistory) {
-      onCommitClipHistory(blurDrag.preDragClips);
-    }
-    setBlurDrag(null);
-  };
-
   const cyclePlaybackRate = () => {
     const idx = SHUTTLE_RATES.indexOf(playbackRate as (typeof SHUTTLE_RATES)[number]);
     const next = SHUTTLE_RATES[(idx + 1) % SHUTTLE_RATES.length];
@@ -750,253 +957,282 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
   return (
     <section
       ref={stageRef}
-      className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#07080B] relative"
+      data-testid="preview-stage"
+      data-preview-expanded={previewExpanded ? 'true' : 'false'}
+      className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#000000] relative"
       aria-label="Video Preview Stage"
     >
-      {/* Canvas Viewport */}
-      <div className="flex-1 min-h-0 flex items-center justify-center p-2 sm:p-4 relative overflow-hidden">
+      {/* Pure-Black Maximized Canvas Viewport */}
+      <div
+        ref={viewportRef}
+        className="flex-1 min-h-0 flex items-center justify-center p-0.5 sm:p-1.5 relative overflow-hidden bg-[#000000]"
+      >
         <div
           ref={frameBoxRef}
-          className="relative max-w-full max-h-full flex items-center justify-center rounded-lg overflow-hidden border border-white/10 bg-black shadow-2xl"
-          style={{
-            aspectRatio: `${dims.width} / ${dims.height}`,
-          }}
+          className="relative max-w-full max-h-full w-full h-full flex items-center justify-center overflow-hidden bg-[#000000]"
         >
-          <canvas
-            ref={canvasRef}
-            width={dims.width}
-            height={dims.height}
-            data-testid="preview-canvas"
-            onPointerDown={handleCanvasPointerDown}
-            onPointerMove={handleCanvasPointerMove}
-            onPointerUp={handleCanvasPointerUp}
-            onDoubleClick={handleCanvasDoubleClick}
-            onWheel={handleCanvasWheel}
-            className={`w-full h-full object-contain block touch-none ${
-              eyedropperActive
-                ? 'cursor-crosshair'
-                : !isPlaying && activeVisualClips.length > 0
-                ? 'cursor-move'
-                : ''
-            }`}
-          />
+          <div
+            className="relative flex items-center justify-center rounded-md overflow-hidden border border-[#00F3FF]/35 bg-[#000000] shadow-[0_0_28px_rgba(0,243,255,0.08)]"
+            style={{
+              width: `${fittedFrameSize.w}px`,
+              height: `${fittedFrameSize.h}px`,
+            }}
+          >
+            <canvas
+              ref={canvasRef}
+              width={dims.width}
+              height={dims.height}
+              data-testid="preview-canvas"
+              data-scale-tier={dims.scaleTier}
+              onPointerDown={handleCanvasPointerDown}
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              onPointerCancel={handleCanvasPointerUp}
+              onTouchStart={handleCanvasTouchStart}
+              onTouchMove={handleCanvasTouchMove}
+              onTouchEnd={handleCanvasTouchEnd}
+              onTouchCancel={handleCanvasTouchEnd}
+              onDoubleClick={handleCanvasDoubleClick}
+              onWheel={handleCanvasWheel}
+              className={`w-full h-full object-contain block touch-none ${
+                eyedropperActive
+                  ? 'cursor-crosshair'
+                  : !isPlaying && activeVisualClips.length > 0
+                  ? 'cursor-move'
+                  : ''
+              }`}
+            />
 
-          {/* Selective Live Region Blur Line-Covered Selector Overlay */}
-          {!isPlaying && !eyedropperActive && blurEditActive && activeBlurRegion && blurTargetClip && (
-            <div
-              data-testid="preview-blur-region-box"
-              onPointerDown={(e) => startBlurOverlayDrag(e, 'move')}
-              onPointerMove={moveBlurOverlayDrag}
-              onPointerUp={endBlurOverlayDrag}
-              onPointerCancel={endBlurOverlayDrag}
-              style={{
-                left: `${(activeBlurRegion.x - activeBlurRegion.width * 0.5) * 100}%`,
-                top: `${(activeBlurRegion.y - activeBlurRegion.height * 0.5) * 100}%`,
-                width: `${activeBlurRegion.width * 100}%`,
-                height: `${activeBlurRegion.height * 100}%`,
-                borderRadius: activeBlurRegion.shape === 'ellipse' ? '9999px' : '4px',
-              }}
-              className="absolute z-20 border-2 border-dashed border-cyan-400 shadow-[0_0_0_1px_rgba(0,0,0,0.65),inset_0_0_0_1px_rgba(255,255,255,0.2)] cursor-move touch-none"
-            >
-              {activeBlurRegion.feather > 4 && (
-                <div
-                  data-testid="blur-feather-guide"
-                  style={{
-                    inset: `${((activeBlurRegion.feather / 100) * 22).toFixed(1)}%`,
-                    borderRadius: activeBlurRegion.shape === 'ellipse' ? '9999px' : '4px',
-                  }}
-                  className="absolute border border-dashed border-cyan-200/65 pointer-events-none"
-                />
-              )}
-              <span
-                data-testid="preview-blur-region-badge"
-                className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-cyan-500 text-[9px] font-mono-tabular font-bold text-slate-950 whitespace-nowrap pointer-events-none shadow"
-              >
-                {getBlurTypeMeta(activeBlurRegion.blurType).shortLabel} · {activeBlurRegion.intensity}% · F{activeBlurRegion.feather}%
-              </span>
-              {(
-                [
-                  { h: 'nw', cls: '-top-1.5 -left-1.5 cursor-nwse-resize' },
-                  { h: 'n', cls: '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
-                  { h: 'ne', cls: '-top-1.5 -right-1.5 cursor-nesw-resize' },
-                  { h: 'e', cls: 'top-1/2 -translate-y-1/2 -right-1.5 cursor-ew-resize' },
-                  { h: 'se', cls: '-bottom-1.5 -right-1.5 cursor-nwse-resize' },
-                  { h: 's', cls: '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
-                  { h: 'sw', cls: '-bottom-1.5 -left-1.5 cursor-nesw-resize' },
-                  { h: 'w', cls: 'top-1/2 -translate-y-1/2 -left-1.5 cursor-ew-resize' },
-                ] as { h: BlurRegionDragHandle; cls: string }[]
-              ).map(({ h, cls }) => (
+            {eyedropperActive && (
+              <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-2 rounded-lg bg-[#000000]/95 border border-[#00FFFF]/65 px-2.5 py-1 text-[11px] font-medium text-[#00FFFF] shadow-lg">
+                <Pipette className="w-3.5 h-3.5 text-[#00FFFF]" />
+                <span>Tap video frame to pick Chroma Key color</span>
                 <button
-                  key={h}
                   type="button"
-                  aria-label={`Resize blur ${h}`}
-                  data-testid={`blur-handle-${h}`}
-                  onPointerDown={(e) => startBlurOverlayDrag(e, h)}
-                  onPointerMove={moveBlurOverlayDrag}
-                  onPointerUp={endBlurOverlayDrag}
-                  onPointerCancel={endBlurOverlayDrag}
-                  className={`absolute w-3 h-3 rounded-sm bg-cyan-300 border border-slate-950 shadow touch-none ${cls}`}
-                />
-              ))}
-            </div>
-          )}
+                  onClick={onCancelEyedropper}
+                  className="text-zinc-300 hover:text-white ml-1 font-semibold"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
 
-          {eyedropperActive && (
-            <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-2 rounded-lg bg-zinc-950/90 border border-emerald-400/60 px-2.5 py-1 text-[11px] font-medium text-emerald-200 shadow-lg">
-              <Pipette className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Tap video frame to pick Chroma Key color</span>
-              <button
-                type="button"
-                onClick={onCancelEyedropper}
-                className="text-zinc-400 hover:text-white ml-1 font-semibold"
+            {showScopes && (
+              <div
+                className={`absolute ${
+                  showWatermark && (watermarkSettings?.corner ?? 'top-right') === 'top-right'
+                    ? 'top-14 right-2.5'
+                    : 'top-2.5 right-2.5'
+                } z-20 pointer-events-auto`}
               >
-                Cancel
-              </button>
-            </div>
-          )}
+                <HistogramScope data={histogram} />
+              </div>
+            )}
 
-          {showScopes && (
-            <div className="absolute top-2.5 right-2.5 z-20 pointer-events-auto">
-              <HistogramScope data={histogram} />
-            </div>
-          )}
+            {/* Transparent Live-Preview Options Overlay for Fast Preset Comparison */}
+            {liveOptionsOpen && (
+              <div
+                data-testid="live-options-overlay"
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                className="absolute inset-x-1.5 bottom-1.5 z-30 rounded-xl border border-[#00F3FF]/40 bg-[#000000]/42 backdrop-blur-[3px] px-2.5 py-2 shadow-[0_8px_32px_rgba(0,0,0,0.65)] pointer-events-auto"
+              >
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/12">
+                  <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                    <button
+                      type="button"
+                      data-testid="live-options-tab-luts"
+                      onClick={() => setLiveOptionsMode('luts')}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border whitespace-nowrap transition-colors ${
+                        liveOptionsMode === 'luts'
+                          ? 'bg-[#00FFFF]/20 text-[#00FFFF] border-[#00FFFF]'
+                          : 'bg-black/35 text-zinc-200 border-white/15 hover:border-[#00F3FF]/50'
+                      }`}
+                    >
+                      Filters ({LUT_PRESETS.length})
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="live-options-tab-vfx"
+                      onClick={() => setLiveOptionsMode('vfx')}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border whitespace-nowrap transition-colors ${
+                        liveOptionsMode === 'vfx'
+                          ? 'bg-[#00FFFF]/20 text-[#00FFFF] border-[#00FFFF]'
+                          : 'bg-black/35 text-zinc-200 border-white/15 hover:border-[#00F3FF]/50'
+                      }`}
+                    >
+                      Live VFX
+                    </button>
+                    {liveOptionsMode === 'luts' &&
+                      ['All', 'Cinema', 'Film', 'Cyberpunk', 'Moody', 'Mono'].map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setLiveOptionsCategory(cat)}
+                          className={`px-1.5 py-0.5 rounded text-[9.5px] font-medium whitespace-nowrap transition-colors ${
+                            liveOptionsCategory === cat
+                              ? 'bg-[#00F3FF]/25 text-[#00FFFF] border border-[#00F3FF]/60'
+                              : 'text-zinc-300 hover:bg-white/10 border border-transparent'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      ))}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onResetColorGrade && selectedClip && selectedClip.kind !== 'audio' && (
+                      <button
+                        type="button"
+                        data-testid="live-options-reset-btn"
+                        onClick={onResetColorGrade}
+                        className="px-2 py-0.5 rounded bg-black/45 border border-white/15 hover:border-[#00FFFF]/60 text-[9.5px] font-medium text-zinc-200 flex items-center gap-1"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5 text-[#00FFFF]" />
+                        Reset
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="live-options-close-btn"
+                      onClick={() => {
+                        onPreviewLutHover?.(null);
+                        setLiveOptionsOpen(false);
+                      }}
+                      aria-label="Close Live Presets Overlay"
+                      className="w-6 h-6 rounded-md bg-black/45 border border-white/15 hover:border-[#00FFFF]/60 text-zinc-200 flex items-center justify-center"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {liveOptionsMode === 'luts' ? (
+                  <div className="pt-1.5 flex items-stretch gap-1.5 overflow-x-auto no-scrollbar">
+                    {LUT_PRESETS.filter(
+                      (lut) =>
+                        liveOptionsCategory === 'All' || lut.category === liveOptionsCategory
+                    ).map((lut) => {
+                      const active = (selectedClip?.colorGrade.lutId ?? 'none') === lut.id;
+                      const cssFilter = buildCanvasFilterString({
+                        ...DEFAULT_COLOR_GRADE,
+                        lutId: lut.id,
+                      });
+                      return (
+                        <button
+                          key={lut.id}
+                          type="button"
+                          data-testid={`live-lut-card-${lut.id}`}
+                          disabled={!selectedClip || selectedClip.kind === 'audio'}
+                          onMouseEnter={() => onPreviewLutHover?.(lut.id)}
+                          onMouseLeave={() => onPreviewLutHover?.(null)}
+                          onClick={() => onApplyLut?.(lut.id)}
+                          className={`shrink-0 w-[92px] rounded-lg border p-1 text-left transition-all bg-[#000000]/45 disabled:opacity-40 ${
+                            active
+                              ? 'border-[#00FFFF] bg-[#00FFFF]/15 shadow-[0_0_12px_rgba(0,255,255,0.35)]'
+                              : 'border-white/15 hover:border-[#00F3FF]/60 hover:bg-white/10'
+                          }`}
+                        >
+                          <div
+                            style={{ background: lut.previewGradient, filter: cssFilter }}
+                            className="w-full h-7 rounded border border-white/15 relative overflow-hidden"
+                          >
+                            <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/65 text-[8px] font-mono-tabular text-zinc-100">
+                              {lut.category}
+                            </span>
+                          </div>
+                          <div
+                            className={`mt-1 text-[10px] font-semibold truncate ${
+                              active ? 'text-[#00FFFF]' : 'text-zinc-100'
+                            }`}
+                          >
+                            {lut.name}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="pt-1.5 flex items-stretch gap-1.5 overflow-x-auto no-scrollbar">
+                    {(
+                      [
+                        { key: 'bloom', label: 'Anamorphic Bloom', level: 55 },
+                        { key: 'prism', label: 'Chromatic Prism', level: 48 },
+                        { key: 'filmBurn', label: '35mm Film Burn', level: 55 },
+                        { key: 'vhsScanlines', label: 'VHS Scanlines', level: 52 },
+                        { key: 'glitch', label: 'Digital Glitch', level: 42 },
+                        { key: 'cinemaBars', label: '2.39:1 Cinema Bars', level: 100 },
+                        { key: 'nightVision', label: 'Night Vision', level: 65 },
+                        { key: 'duotone', label: 'Cyan Duotone', level: 68 },
+                      ] as Array<{ key: keyof VfxConfig; label: string; level: number }>
+                    ).map((fx) => {
+                      const currVal = selectedClip?.vfx?.[fx.key] ?? DEFAULT_VFX[fx.key] ?? 0;
+                      const isOn = Number(currVal) > 1;
+                      return (
+                        <button
+                          key={fx.key}
+                          type="button"
+                          data-testid={`live-vfx-card-${fx.key}`}
+                          disabled={!selectedClip || selectedClip.kind === 'audio'}
+                          onClick={() => onApplyVfx?.(fx.key, isOn ? 0 : fx.level)}
+                          className={`shrink-0 min-w-[104px] rounded-lg border px-2 py-1.5 text-left transition-all bg-[#000000]/45 disabled:opacity-40 ${
+                            isOn
+                              ? 'border-[#00FFFF] bg-[#00FFFF]/15 shadow-[0_0_12px_rgba(0,255,255,0.3)]'
+                              : 'border-white/15 hover:border-[#00F3FF]/60 hover:bg-white/10'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <Wand2 className={`w-3 h-3 ${isOn ? 'text-[#00FFFF]' : 'text-zinc-300'}`} />
+                            <span className="text-[9px] font-mono-tabular text-zinc-300">
+                              {isOn ? `${Math.round(Number(currVal))}%` : 'OFF'}
+                            </span>
+                          </div>
+                          <div
+                            className={`mt-1 text-[10px] font-semibold truncate ${
+                              isOn ? 'text-[#00FFFF]' : 'text-zinc-100'
+                            }`}
+                          >
+                            {fx.label}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Selective Blur Inline Control Strip */}
-      {!isPlaying && !eyedropperActive && blurEditActive && activeBlurRegion && blurTargetClip && onUpdateClip && (
-        <div
-          data-testid="preview-blur-toolbar"
-          className="shrink-0 border-t border-cyan-500/25 bg-[#08101C] px-2.5 py-1.5 flex flex-wrap sm:flex-nowrap items-center justify-center gap-x-2.5 gap-y-1.5 text-[11px] text-slate-200 sm:overflow-x-auto no-scrollbar"
-        >
-          <span className="hidden sm:flex items-center gap-1.5 font-semibold text-cyan-300 shrink-0">
-            <Droplets className="w-3.5 h-3.5" /> Region Blur
-          </span>
-          <label className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] text-slate-400">Type</span>
-            <select
-              data-testid="preview-blur-type-select"
-              aria-label="Blur Type"
-              value={resolveBlurType(activeBlurRegion.blurType)}
-              onChange={(e) => {
-                const blurType = e.target.value as BlurType;
-                onUpdateClip(blurTargetClip.id, (prev) => ({
-                  ...prev,
-                  blurRegion: {
-                    ...(prev.blurRegion ?? DEFAULT_BLUR_REGION),
-                    enabled: true,
-                    blurType,
-                  },
-                }));
-              }}
-              className="px-2 py-0.5 rounded border border-white/15 bg-slate-900/90 text-[10px] font-medium text-cyan-100 focus:outline-none focus:border-cyan-400"
-            >
-              {BLUR_TYPE_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] text-slate-400">Strength</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={activeBlurRegion.intensity}
-              aria-label="Blur Region Strength"
-              onChange={(e) => {
-                const val = Number(e.target.value);
-                onUpdateClip(blurTargetClip.id, (prev) => ({
-                  ...prev,
-                  blurRegion: { ...(prev.blurRegion ?? DEFAULT_BLUR_REGION), enabled: true, intensity: val },
-                }));
-              }}
-              className="w-16 sm:w-20 studio-slider"
-            />
-            <span className="font-mono-tabular text-[10px] text-cyan-200 w-7">
-              {activeBlurRegion.intensity}%
-            </span>
-          </label>
-          <label className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] text-slate-400">Feather</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              data-testid="preview-blur-feather-slider"
-              value={activeBlurRegion.feather}
-              aria-label="Blur Region Feather"
-              onChange={(e) => {
-                const val = Number(e.target.value);
-                onUpdateClip(blurTargetClip.id, (prev) => ({
-                  ...prev,
-                  blurRegion: { ...(prev.blurRegion ?? DEFAULT_BLUR_REGION), enabled: true, feather: val },
-                }));
-              }}
-              className="w-16 sm:w-20 studio-slider"
-            />
-            <span
-              data-testid="preview-blur-feather-value"
-              className="font-mono-tabular text-[10px] text-cyan-200 w-7"
-            >
-              {activeBlurRegion.feather}%
-            </span>
-          </label>
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateClip(blurTargetClip.id, (prev) => ({
-                ...prev,
-                blurRegion: {
-                  ...(prev.blurRegion ?? DEFAULT_BLUR_REGION),
-                  enabled: true,
-                  shape: activeBlurRegion.shape === 'rect' ? 'ellipse' : 'rect',
-                },
-              }))
-            }
-            className="px-2 py-0.5 rounded border border-white/15 bg-white/5 hover:bg-white/10 text-[10px] font-medium shrink-0"
-          >
-            Shape: {activeBlurRegion.shape === 'ellipse' ? 'Oval' : 'Rect'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onUpdateClip(blurTargetClip.id, (prev) => ({
-                ...prev,
-                blurRegion: { ...(prev.blurRegion ?? DEFAULT_BLUR_REGION), enabled: false },
-              }));
-              setBlurEditActive(false);
-            }}
-            className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 text-[10px] font-semibold shrink-0"
-          >
-            Off
-          </button>
-          <button
-            type="button"
-            onClick={() => setBlurEditActive(false)}
-            className="px-2 py-0.5 rounded bg-cyan-500 text-slate-950 font-semibold text-[10px] shrink-0"
-          >
-            Done
-          </button>
-        </div>
-      )}
-
-      {/* Compact 2026 Quick Transform & Gizmo Bar (cleanly below video frame so it never covers subtitles) */}
+      {/* Neon Cyan/Blue Quick Transform & Snap Bar (docked cleanly below frame) */}
       {!isPlaying && !eyedropperActive && selectedClip && isSelectedVisualActive && (
         <div
           data-testid="preview-quick-transform"
-          className="shrink-0 border-t border-white/5 bg-[#0A0C11] px-2.5 py-1 flex items-center justify-start sm:justify-center gap-1.5 text-[10px] font-mono-tabular text-zinc-200 overflow-x-auto no-scrollbar"
+          className="shrink-0 border-t border-[#00F3FF]/15 bg-[#000000] px-2.5 py-1 [@media(max-height:500px)]:py-0.5 flex items-center justify-start sm:justify-center gap-1.5 text-[10px] font-mono-tabular text-zinc-200 overflow-x-auto no-scrollbar"
         >
           <span
             data-testid="preview-transform-telemetry"
-            className="text-amber-300 font-semibold whitespace-nowrap pr-2 border-r border-white/10"
+            className="text-[#00FFFF] font-semibold whitespace-nowrap pr-2 border-r border-white/15"
           >
             {Math.round(selectedClip.transform.scale * 100)}% · X
             {Math.round(selectedClip.transform.x * 100)} Y
             {Math.round(selectedClip.transform.y * 100)} · {selectedClip.transform.rotation}°
           </span>
+          <button
+            type="button"
+            data-testid="preview-snap-toggle"
+            onClick={() => setSnapEnabled((s) => !s)}
+            aria-pressed={snapEnabled}
+            title="Toggle Center & Edge Alignment Snapping"
+            className={`px-2 py-0.5 rounded flex items-center gap-1 whitespace-nowrap transition-colors ${
+              snapEnabled
+                ? 'bg-[#00FFFF]/15 text-[#00FFFF] border border-[#00FFFF]/45'
+                : 'bg-white/5 text-zinc-400 hover:bg-white/10'
+            }`}
+          >
+            <Magnet className="w-2.5 h-2.5" /> Snap
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -1005,7 +1241,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             title="Fit 100% Center"
             className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-zinc-200 flex items-center gap-1 whitespace-nowrap"
           >
-            <Maximize2 className="w-2.5 h-2.5 text-cyan-300" /> Fit
+            <Maximize2 className="w-2.5 h-2.5 text-[#00F3FF]" /> Fit
           </button>
           <button
             type="button"
@@ -1013,7 +1249,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             title="50% PiP Size"
             className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-zinc-200 flex items-center gap-1 whitespace-nowrap"
           >
-            <Minimize2 className="w-2.5 h-2.5 text-violet-300" /> 50%
+            <Minimize2 className="w-2.5 h-2.5 text-[#00FFFF]" /> 50%
           </button>
           <button
             type="button"
@@ -1021,7 +1257,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             title="Snap to Center"
             className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-zinc-200 flex items-center gap-1 whitespace-nowrap"
           >
-            <Crosshair className="w-2.5 h-2.5 text-emerald-300" /> Center
+            <Crosshair className="w-2.5 h-2.5 text-[#00F3FF]" /> Center
           </button>
           <button
             type="button"
@@ -1029,19 +1265,19 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             title="Reset Rotation"
             className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-zinc-200 flex items-center gap-1 whitespace-nowrap"
           >
-            <RotateCcw className="w-2.5 h-2.5 text-amber-300" /> 0°
+            <RotateCcw className="w-2.5 h-2.5 text-[#00FFFF]" /> 0°
           </button>
         </div>
       )}
 
-      {/* Transport & Timecode Bar */}
-      <div className="shrink-0 border-t border-white/10 bg-[#0D0F14] px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
+      {/* Pure-Black Transport & Timecode Bar */}
+      <div className="shrink-0 border-t border-white/10 bg-[#05070B] px-2.5 sm:px-3 py-1 [@media(max-height:500px)]:py-0.5 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
         {/* Timecode readout + real live VU meter */}
         <div className="flex items-center gap-2 text-xs font-mono-tabular shrink-0">
           <div className="flex items-center gap-1.5">
             <span
               data-testid="smpte-playhead"
-              className="text-amber-400 font-semibold tracking-tight whitespace-nowrap"
+              className="text-[#00FFFF] font-semibold tracking-tight whitespace-nowrap"
             >
               {formatTimecode(playhead, 30)}
             </span>
@@ -1056,15 +1292,15 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             title="Live Master Audio Peak Meter"
             className="hidden md:flex items-center gap-1.5 pl-2 border-l border-white/10"
           >
-            <div className="w-14 h-2 rounded-full bg-zinc-800 overflow-hidden">
+            <div className="w-14 h-2 rounded-full bg-zinc-900 overflow-hidden">
               <div
                 style={{ width: `${vuPct}%` }}
                 className={`h-full transition-[width] duration-75 ${
                   vuLevel.clipping
                     ? 'bg-rose-500'
                     : vuPct > 75
-                    ? 'bg-amber-400'
-                    : 'bg-emerald-400'
+                    ? 'bg-[#00FFFF]'
+                    : 'bg-[#00F3FF]'
                 }`}
               />
             </div>
@@ -1081,7 +1317,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             onClick={() => onSeek(0)}
             aria-label="Jump to Start"
             title="Jump to Start"
-            className="min-h-[38px] min-w-[36px] sm:min-h-[34px] sm:min-w-[34px] flex items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 transition-colors"
+            className="min-h-[36px] min-w-[34px] sm:min-h-[32px] sm:min-w-[32px] flex items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 transition-colors"
           >
             <SkipBack className="w-4 h-4" />
           </button>
@@ -1090,7 +1326,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             onClick={() => onSeek(Math.max(0, playhead - 1 / 30))}
             aria-label="Previous Frame"
             title="Previous Frame"
-            className="hidden sm:flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 transition-colors"
+            className="hidden sm:flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 transition-colors"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -1099,7 +1335,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             onClick={onTogglePlay}
             aria-label={isPlaying ? 'Pause' : 'Play'}
             title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-            className="min-h-[38px] min-w-[42px] sm:min-h-[36px] sm:min-w-[44px] flex items-center justify-center rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 active:scale-[0.97] transition-all"
+            className="min-h-[36px] min-w-[42px] sm:min-h-[34px] sm:min-w-[44px] flex items-center justify-center rounded-lg bg-[#00FFFF] text-black hover:bg-[#00F3FF] active:scale-[0.97] transition-all shadow-[0_0_14px_rgba(0,255,255,0.35)]"
           >
             {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
           </button>
@@ -1108,7 +1344,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             onClick={() => onSeek(Math.min(totalDuration, playhead + 1 / 30))}
             aria-label="Next Frame"
             title="Next Frame"
-            className="hidden sm:flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 transition-colors"
+            className="hidden sm:flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 transition-colors"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
@@ -1117,9 +1353,9 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             onClick={cyclePlaybackRate}
             aria-label="Playback Speed Shuttle"
             title="Cycle Playback Speed (0.5x / 1x / 1.5x / 2x)"
-            className={`min-h-[34px] px-2 flex items-center justify-center rounded-lg text-[11px] font-mono-tabular font-semibold whitespace-nowrap transition-colors ${
+            className={`min-h-[32px] px-2 flex items-center justify-center rounded-lg text-[11px] font-mono-tabular font-semibold whitespace-nowrap transition-colors ${
               playbackRate !== 1
-                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                ? 'bg-[#00F3FF]/20 text-[#00FFFF] border border-[#00F3FF]/45'
                 : 'text-zinc-300 hover:bg-white/10 border border-white/10'
             }`}
           >
@@ -1131,9 +1367,9 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             aria-label="Toggle Loop Playback"
             aria-pressed={loopEnabled}
             title="Loop Playback"
-            className={`min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg transition-colors ${
+            className={`min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg transition-colors ${
               loopEnabled
-                ? 'bg-emerald-500/20 text-emerald-300'
+                ? 'bg-[#00FFFF]/20 text-[#00FFFF]'
                 : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-200'
             }`}
           >
@@ -1143,33 +1379,61 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
 
         {/* Right Stage Toggles */}
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            data-testid="preview-blur-btn"
-            onClick={handleToggleBlurTool}
-            disabled={!blurTargetClip || !onUpdateClip}
-            aria-label="Blur Screen Region"
-            aria-pressed={blurEditActive || Boolean(activeBlurRegion)}
-            title="Blur Part of Screen (draw & adjust outline box)"
-            className={`min-h-[38px] min-w-[36px] sm:min-h-[34px] sm:px-2 flex items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
-              blurEditActive
-                ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/55'
-                : activeBlurRegion
-                ? 'bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
-                : 'text-zinc-200 hover:bg-white/10'
-            }`}
-          >
-            <Droplets className="w-4 h-4 text-cyan-400" />
-            <span className="hidden md:inline">Blur</span>
-          </button>
+          {onRequestWatermarkAction && (
+            <button
+              type="button"
+              data-testid="preview-watermark-btn"
+              onClick={onRequestWatermarkAction}
+              aria-label={
+                showWatermark
+                  ? watermarkUnlocked
+                    ? 'Hide RORN STUDIO Logo'
+                    : 'Watch Video Ad to Remove RORN STUDIO Logo'
+                  : 'Show RORN STUDIO Logo'
+              }
+              title={
+                showWatermark
+                  ? watermarkUnlocked
+                    ? 'RORN STUDIO Logo ON (Click to hide)'
+                    : 'Watch Video Ad to Remove RORN STUDIO Logo'
+                  : 'RORN STUDIO Logo Removed (Click to restore)'
+              }
+              className={`min-h-[34px] min-w-[34px] sm:min-h-[32px] sm:px-2 flex items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                !showWatermark
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25'
+                  : 'bg-[#00FFFF]/10 text-[#00FFFF] border border-[#00FFFF]/30 hover:bg-[#00FFFF]/20'
+              }`}
+            >
+              {!showWatermark ? (
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              ) : (
+                <Crown className="w-3.5 h-3.5 text-[#00FFFF] shrink-0" />
+              )}
+              <span className="hidden md:inline">
+                {!showWatermark ? 'Logo Off' : watermarkUnlocked ? 'Hide Logo' : 'Remove Logo'}
+              </span>
+            </button>
+          )}
+          {onOpenWatermarkSettings && (
+            <button
+              type="button"
+              data-testid="preview-watermark-settings-btn"
+              onClick={onOpenWatermarkSettings}
+              aria-label="Watermark Corner & Opacity Settings"
+              title="Customize Watermark Corner, Opacity & Custom Logo"
+              className="min-h-[34px] min-w-[34px] sm:min-h-[32px] sm:min-w-[32px] flex items-center justify-center rounded-lg text-[#00F3FF] hover:bg-white/10 transition-colors"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onSplitAtPlayhead}
             aria-label="Split Clip at Playhead"
             title="Split Clip at Playhead (S)"
-            className="min-h-[38px] min-w-[36px] sm:min-h-[34px] sm:px-2 flex items-center justify-center gap-1 rounded-lg text-xs font-medium text-zinc-200 hover:bg-white/10 transition-colors whitespace-nowrap"
+            className="min-h-[34px] min-w-[34px] sm:min-h-[32px] sm:px-2 flex items-center justify-center gap-1 rounded-lg text-xs font-medium text-zinc-200 hover:bg-white/10 transition-colors whitespace-nowrap"
           >
-            <Scissors className="w-4 h-4 text-amber-400" />
+            <Scissors className="w-4 h-4 text-[#00FFFF]" />
             <span className="hidden md:inline">Split</span>
           </button>
           <button
@@ -1177,7 +1441,7 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             onClick={handleSnapshotFrame}
             aria-label="Capture Frame PNG"
             title="Capture Graded Frame as PNG"
-            className="hidden sm:flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 transition-colors"
+            className="hidden sm:flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 transition-colors"
           >
             <Camera className="w-4 h-4" />
           </button>
@@ -1187,8 +1451,8 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             aria-label="Toggle Safe Margins"
             aria-pressed={showSafeMargins}
             title="Broadcast Safe Margins"
-            className={`min-h-[38px] min-w-[36px] sm:min-h-[34px] sm:min-w-[34px] flex items-center justify-center rounded-lg transition-colors ${
-              showSafeMargins ? 'bg-amber-500/20 text-amber-300' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-200'
+            className={`min-h-[34px] min-w-[34px] sm:min-h-[32px] sm:min-w-[32px] flex items-center justify-center rounded-lg transition-colors ${
+              showSafeMargins ? 'bg-[#00FFFF]/20 text-[#00FFFF]' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-200'
             }`}
           >
             <Grid className="w-4 h-4" />
@@ -1199,18 +1463,57 @@ export const PreviewStage: React.FC<PreviewStageProps> = ({
             aria-label="Toggle RGB Scopes"
             aria-pressed={showScopes}
             title="Live RGB Histogram"
-            className={`min-h-[38px] min-w-[36px] sm:min-h-[34px] sm:min-w-[34px] flex items-center justify-center rounded-lg transition-colors ${
-              showScopes ? 'bg-sky-500/20 text-sky-300' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-200'
+            className={`min-h-[34px] min-w-[34px] sm:min-h-[32px] sm:min-w-[32px] flex items-center justify-center rounded-lg transition-colors ${
+              showScopes ? 'bg-[#00F3FF]/20 text-[#00F3FF]' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-200'
             }`}
           >
             <Activity className="w-4 h-4" />
           </button>
+          {onApplyLut && (
+            <button
+              type="button"
+              data-testid="toggle-live-options-btn"
+              onClick={() => setLiveOptionsOpen((v) => !v)}
+              aria-pressed={liveOptionsOpen}
+              title="Transparent Live Presets Overlay over Video"
+              className={`min-h-[34px] min-w-[34px] sm:min-h-[32px] sm:px-2 flex items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                liveOptionsOpen
+                  ? 'bg-[#00FFFF]/20 text-[#00FFFF] border border-[#00FFFF]/55'
+                  : 'text-zinc-200 hover:bg-white/10 border border-white/10'
+              }`}
+            >
+              <Palette className="w-3.5 h-3.5 text-[#00FFFF]" />
+              <span className="hidden md:inline">Live Grid</span>
+            </button>
+          )}
+          {onTogglePreviewExpanded && (
+            <button
+              type="button"
+              data-testid="preview-expand-btn"
+              onClick={onTogglePreviewExpanded}
+              aria-label={previewExpanded ? 'Restore Standard Workspace' : 'Maximize Preview Screen'}
+              aria-pressed={previewExpanded}
+              title={previewExpanded ? 'Restore Side Options' : 'Maximize Preview Screen'}
+              className={`min-h-[34px] min-w-[34px] sm:min-h-[32px] sm:px-2 flex items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                previewExpanded
+                  ? 'bg-[#00FFFF]/20 text-[#00FFFF] border border-[#00FFFF]/45'
+                  : 'text-zinc-200 hover:bg-white/10 border border-white/10'
+              }`}
+            >
+              {previewExpanded ? (
+                <Shrink className="w-3.5 h-3.5" />
+              ) : (
+                <Expand className="w-3.5 h-3.5 text-[#00FFFF]" />
+              )}
+              <span className="hidden lg:inline">{previewExpanded ? 'Compact' : 'Large'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleFullscreen}
             aria-label="Toggle Fullscreen Preview"
             title="Fullscreen"
-            className="hidden sm:flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-zinc-200 transition-colors"
+            className="hidden sm:flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-zinc-200 transition-colors"
           >
             <Maximize2 className="w-4 h-4" />
           </button>

@@ -10,8 +10,10 @@ import {
 } from './timelineMath';
 import {
   computeGizmoDragUpdate,
+  computePinchTransformUpdate,
   getClipCanvasBox,
   hitTestPreviewPoint,
+  screenPointToCanvasPoint,
 } from './previewGizmo';
 
 function makeClip(overrides: Partial<TimelineClip>): TimelineClip {
@@ -60,7 +62,6 @@ describe('previewGizmo', () => {
       transform: { ...DEFAULT_TRANSFORM, x: 0, y: -0.2, scale: 1 },
     });
 
-    // Click inside title box -> selects title
     const hitTitle = hitTestPreviewPoint({
       px: 480,
       py: 270 - 0.2 * 540,
@@ -72,7 +73,6 @@ describe('previewGizmo', () => {
     });
     assert.deepEqual(hitTitle, { type: 'move', clipId: 'title' });
 
-    // Click inside PiP overlay -> selects pip rather than base
     const hitPip = hitTestPreviewPoint({
       px: 480 + 0.2 * 960,
       py: 270 + 0.15 * 540,
@@ -115,7 +115,7 @@ describe('previewGizmo', () => {
     assert.deepEqual(rotateHit, { type: 'rotate', clipId: 'pip' });
   });
 
-  it('computes snapped move, scale resize, and rotation angle updates', () => {
+  it('computes snapped move (center + frame edges), scale resize, and rotation angle updates', () => {
     const moveRes = computeGizmoDragUpdate({
       mode: 'move',
       origTransform: { x: 0.1, y: 0.1, scale: 1, rotation: 0 },
@@ -132,6 +132,25 @@ describe('previewGizmo', () => {
     assert.equal(moveRes.snapX, true);
     assert.equal(moveRes.patch.x, 0);
     assert.equal(moveRes.patch.y, 0.2);
+
+    // Edge snap: half-size PiP (boxWidth = 288 out of 960 -> halfNormW = 0.15 -> left edge center = -0.35)
+    const edgeRes = computeGizmoDragUpdate({
+      mode: 'move',
+      origTransform: { x: 0, y: 0, scale: 0.3, rotation: 0 },
+      origCenterX: 480,
+      origCenterY: 270,
+      startCanvasX: 480,
+      startCanvasY: 270,
+      currCanvasX: 480 - 0.342 * 960,
+      currCanvasY: 270,
+      width: 960,
+      height: 540,
+      boxWidth: 288,
+      boxHeight: 162,
+      snapToCenter: true,
+    });
+    assert.equal(edgeRes.snapLeftEdge, true);
+    assert.equal(edgeRes.patch.x, -0.35);
 
     const resizeRes = computeGizmoDragUpdate({
       mode: 'resize',
@@ -160,5 +179,52 @@ describe('previewGizmo', () => {
       height: 540,
     });
     assert.equal(rotRes.patch.rotation, 90);
+  });
+
+  it('computes two-finger pinch scale, simultaneous midpoint pan, and screen-to-canvas coordinate mapping', () => {
+    const mapped = screenPointToCanvasPoint(
+      500,
+      250,
+      { left: 100, top: 50, width: 800, height: 400 },
+      1280,
+      720
+    );
+    assert.equal(mapped.px, 640);
+    assert.equal(mapped.py, 360);
+
+    const freePinchRes = computePinchTransformUpdate({
+      origTransform: { x: 0.1, y: 0.05, scale: 0.8, rotation: 0 },
+      startDistPx: 120,
+      currDistPx: 180,
+      startMidCanvasX: 400,
+      startMidCanvasY: 250,
+      currMidCanvasX: 496,
+      currMidCanvasY: 277,
+      width: 960,
+      height: 540,
+      baseBoxWidth: 400,
+      baseBoxHeight: 225,
+      snapEnabled: false,
+    });
+    assert.equal(freePinchRes.patch.scale, 1.2);
+    assert.equal(freePinchRes.patch.x, 0.2);
+    assert.equal(freePinchRes.patch.y, 0.1);
+
+    const snappedPinchRes = computePinchTransformUpdate({
+      origTransform: { x: 0.1, y: 0.05, scale: 0.8, rotation: 0 },
+      startDistPx: 120,
+      currDistPx: 180,
+      startMidCanvasX: 400,
+      startMidCanvasY: 250,
+      currMidCanvasX: 496,
+      currMidCanvasY: 277,
+      width: 960,
+      height: 540,
+      baseBoxWidth: 400,
+      baseBoxHeight: 225,
+      snapEnabled: true,
+    });
+    assert.equal(snappedPinchRes.snapRightEdge, true);
+    assert.equal(snappedPinchRes.patch.scale, 1.2);
   });
 });

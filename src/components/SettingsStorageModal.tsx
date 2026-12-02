@@ -1,11 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Crown,
   HardDrive,
   History,
+  ImagePlus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
+  Stamp,
   Trash2,
   X,
 } from 'lucide-react';
@@ -18,9 +22,17 @@ import {
   formatProjectDateTime,
   type AutoSaveSnapshotRecord,
 } from '../engine/projectStorage';
+import type { WatermarkCorner, WatermarkSettings } from '../engine/watermark';
 import type { MediaAsset } from '../types/editor';
 
-export type SettingsTab = 'storage' | 'autosave';
+export type SettingsTab = 'storage' | 'autosave' | 'watermark';
+
+const CORNER_OPTIONS: Array<{ id: WatermarkCorner; label: string; shortLabel: string }> = [
+  { id: 'top-left', label: 'Top Left', shortLabel: 'TL' },
+  { id: 'top-right', label: 'Top Right', shortLabel: 'TR' },
+  { id: 'bottom-left', label: 'Bottom Left', shortLabel: 'BL' },
+  { id: 'bottom-right', label: 'Bottom Right', shortLabel: 'BR' },
+];
 
 interface SettingsStorageModalProps {
   open: boolean;
@@ -44,6 +56,13 @@ interface SettingsStorageModalProps {
   onSaveSnapshotNow: () => void;
   onRestoreSnapshot: (snapshot: AutoSaveSnapshotRecord) => void;
   onClearSnapshots: () => void;
+  watermarkSettings: WatermarkSettings;
+  showWatermark: boolean;
+  watermarkUnlocked: boolean;
+  onUpdateWatermarkSettings: (patch: Partial<WatermarkSettings>) => void;
+  onUploadCustomWatermark: (file: File) => Promise<void>;
+  onResetCustomWatermark: () => void;
+  onRequestWatermarkAction: () => void;
 }
 
 export const SettingsStorageModal: React.FC<SettingsStorageModalProps> = ({
@@ -58,14 +77,30 @@ export const SettingsStorageModal: React.FC<SettingsStorageModalProps> = ({
   onSaveSnapshotNow,
   onRestoreSnapshot,
   onClearSnapshots,
+  watermarkSettings,
+  showWatermark,
+  watermarkUnlocked,
+  onUpdateWatermarkSettings,
+  onUploadCustomWatermark,
+  onResetCustomWatermark,
+  onRequestWatermarkAction,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [cacheClearFeedback, setCacheClearFeedback] = useState<string | null>(null);
+  const [watermarkUploadError, setWatermarkUploadError] = useState<string | null>(null);
+  const [watermarkUploadSuccess, setWatermarkUploadSuccess] = useState<string | null>(null);
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+  const customLogoInputRef = useRef<HTMLInputElement>(null);
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     setActiveTab(initialTab);
     setCacheClearFeedback(null);
+    setWatermarkUploadError(null);
+    setWatermarkUploadSuccess(null);
   }, [open, initialTab]);
 
   useEffect(() => {
@@ -73,12 +108,12 @@ export const SettingsStorageModal: React.FC<SettingsStorageModalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -92,6 +127,32 @@ export const SettingsStorageModal: React.FC<SettingsStorageModalProps> = ({
       } cached media elements (${formatStorageBytes(res.freedBytes)} freed).`
     );
   };
+
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setWatermarkUploadError(null);
+    setWatermarkUploadSuccess(null);
+    setIsUploadingLogo(true);
+    try {
+      await onUploadCustomWatermark(file);
+      setWatermarkUploadSuccess(`Applied custom watermark "${file.name}".`);
+    } catch (err) {
+      setWatermarkUploadError((err as Error).message || 'Could not load watermark image.');
+    } finally {
+      setIsUploadingLogo(false);
+    }
+  };
+
+  const previewPositionClass =
+    watermarkSettings.corner === 'top-left'
+      ? 'top-2.5 left-2.5'
+      : watermarkSettings.corner === 'bottom-left'
+      ? 'bottom-2.5 left-2.5'
+      : watermarkSettings.corner === 'bottom-right'
+      ? 'bottom-2.5 right-2.5'
+      : 'top-2.5 right-2.5';
 
   return (
     <div
@@ -117,10 +178,10 @@ export const SettingsStorageModal: React.FC<SettingsStorageModalProps> = ({
                 id="settings-storage-modal-title"
                 className="text-base font-semibold text-white truncate"
               >
-                Storage &amp; Auto-Save
+                Studio Settings
               </h2>
               <p className="text-[11px] text-zinc-400 truncate">
-                Temporary proxy cache cleanup &amp; 30s local project snapshots
+                Temporary proxy cache, 30s local snapshots &amp; watermark appearance
               </p>
             </div>
           </div>
@@ -136,9 +197,15 @@ export const SettingsStorageModal: React.FC<SettingsStorageModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="shrink-0 px-5 pt-2.5 border-b border-white/10 bg-[#0D1017] flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div
+          role="tablist"
+          aria-label="Studio settings sections"
+          className="shrink-0 px-5 pt-2.5 border-b border-white/10 bg-[#0D1017] flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'storage'}
             data-testid="settings-tab-storage"
             onClick={() => setActiveTab('storage')}
             className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${
@@ -152,6 +219,8 @@ export const SettingsStorageModal: React.FC<SettingsStorageModalProps> = ({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'autosave'}
             data-testid="settings-tab-autosave"
             onClick={() => setActiveTab('autosave')}
             className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${
@@ -162,6 +231,21 @@ export const SettingsStorageModal: React.FC<SettingsStorageModalProps> = ({
           >
             <History className="w-3.5 h-3.5" />
             <span>Auto-Save ({snapshots.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'watermark'}
+            data-testid="settings-tab-watermark"
+            onClick={() => setActiveTab('watermark')}
+            className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              activeTab === 'watermark'
+                ? 'border-sky-400 text-sky-200 bg-white/[0.04]'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Stamp className="w-3.5 h-3.5" />
+            <span>Watermark</span>
           </button>
         </div>
 
@@ -328,6 +412,275 @@ export const SettingsStorageModal: React.FC<SettingsStorageModalProps> = ({
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {activeTab === 'watermark' && (
+            <div className="space-y-4" data-testid="settings-watermark-panel">
+              {/* Live Frame Placement & Visibility Preview Card */}
+              <div className="rounded-xl border border-white/10 bg-[#0A0D13] p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                      {!showWatermark ? (
+                        <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+                      ) : (
+                        <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+                      )}
+                      <span>
+                        {watermarkSettings.customImageDataUrl
+                          ? `Custom Logo (${watermarkSettings.customImageName ?? 'Uploaded'})`
+                          : 'RORN STUDIO Default Watermark'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      {!showWatermark
+                        ? 'Currently hidden via Video Ad unlock — click Show Logo to preview placement.'
+                        : watermarkUnlocked
+                        ? 'Visible on preview & export · Ad removal unlocked'
+                        : 'Visible on preview & export · Watch video ad to remove'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="settings-watermark-visibility-btn"
+                    onClick={onRequestWatermarkAction}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                      !showWatermark
+                        ? 'border border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                        : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
+                    }`}
+                  >
+                    {!showWatermark
+                      ? 'Show Logo'
+                      : watermarkUnlocked
+                      ? 'Hide Logo'
+                      : 'Watch Ad to Remove'}
+                  </button>
+                </div>
+
+                {/* Mini 16:9 Live Preview Box */}
+                <div
+                  data-testid="settings-watermark-live-preview"
+                  className="relative w-full aspect-video max-h-40 rounded-lg border border-white/10 bg-gradient-to-br from-[#0F172A] via-[#0B1220] to-[#060911] overflow-hidden"
+                >
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 opacity-25"
+                    style={{
+                      backgroundImage:
+                        'linear-gradient(to right, rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.08) 1px, transparent 1px)',
+                      backgroundSize: '24px 24px',
+                    }}
+                  />
+                  <span className="absolute inset-0 flex items-center justify-center text-[11px] font-mono-tabular text-zinc-500 select-none">
+                    Video Frame Safe Preview · {watermarkSettings.corner} · {watermarkSettings.opacity}%
+                  </span>
+                  {showWatermark && (
+                    <div
+                      style={{ opacity: watermarkSettings.opacity / 100 }}
+                      className={`absolute ${previewPositionClass} transition-all duration-150 pointer-events-none`}
+                    >
+                      {watermarkSettings.customImageDataUrl ? (
+                        <img
+                          src={watermarkSettings.customImageDataUrl}
+                          alt="Custom watermark preview"
+                          className="h-9 max-w-[120px] object-contain rounded shadow-md"
+                        />
+                      ) : (
+                        <div className="flex items-center gap-1.5 rounded-md border border-cyan-400/70 bg-[#090E1A]/90 px-2.5 py-1 shadow-lg">
+                          <span className="w-4 h-4 rounded bg-slate-900 border border-amber-400/80 flex items-center justify-center text-[9px] font-extrabold text-white">
+                            R
+                          </span>
+                          <span className="text-[11px] font-extrabold tracking-wide text-white">
+                            RORN <span className="text-sky-400 font-bold">STUDIO</span>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 4-Corner Video Frame Placement Selector */}
+              <div className="rounded-xl border border-white/10 bg-[#0A0D13] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-white">
+                    Watermark Corner Placement
+                  </span>
+                  <span className="text-[11px] font-mono-tabular text-cyan-300">
+                    {CORNER_OPTIONS.find((c) => c.id === watermarkSettings.corner)?.label}
+                  </span>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Watermark corner placement"
+                  className="grid grid-cols-2 gap-2"
+                >
+                  {CORNER_OPTIONS.map((opt) => {
+                    const selected = watermarkSettings.corner === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`watermark-corner-${opt.id}`}
+                        aria-pressed={selected}
+                        onClick={() => onUpdateWatermarkSettings({ corner: opt.id })}
+                        className={`min-h-[42px] px-3 py-2 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 transition-colors ${
+                          selected
+                            ? 'border-cyan-400 bg-cyan-500/15 text-cyan-200'
+                            : 'border-white/10 bg-[#121723] text-zinc-300 hover:border-white/25 hover:text-white'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        <span
+                          className={`text-[10px] font-mono-tabular px-1.5 py-0.5 rounded border ${
+                            selected
+                              ? 'border-cyan-400/50 bg-cyan-400/20 text-cyan-100'
+                              : 'border-white/10 bg-black/30 text-zinc-400'
+                          }`}
+                        >
+                          {opt.shortLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Opacity Slider */}
+              <div className="rounded-xl border border-white/10 bg-[#0A0D13] p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="watermark-opacity-slider" className="font-semibold text-white">
+                    Watermark Opacity
+                  </label>
+                  <span
+                    data-testid="watermark-opacity-value"
+                    className="font-mono-tabular font-semibold text-amber-300"
+                  >
+                    {watermarkSettings.opacity}%
+                  </span>
+                </div>
+                <input
+                  id="watermark-opacity-slider"
+                  data-testid="watermark-opacity-slider"
+                  type="range"
+                  min={10}
+                  max={100}
+                  step={1}
+                  value={watermarkSettings.opacity}
+                  onChange={(e) =>
+                    onUpdateWatermarkSettings({ opacity: Number(e.target.value) })
+                  }
+                  className="w-full studio-slider"
+                />
+                <div className="flex items-center justify-between text-[10px] font-mono-tabular text-zinc-500">
+                  <span>10% Subtle</span>
+                  <span>55% Balanced</span>
+                  <span>100% Solid</span>
+                </div>
+              </div>
+
+              {/* Custom Watermark Image Uploader */}
+              <div className="rounded-xl border border-white/10 bg-[#0A0D13] p-3.5 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-white">
+                      Custom Watermark Image
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      Upload a transparent PNG, WebP, SVG, or JPEG logo to replace the default RORN STUDIO badge.
+                    </p>
+                  </div>
+                </div>
+
+                <input
+                  ref={customLogoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml,image/*"
+                  data-testid="watermark-upload-input"
+                  aria-label="Upload custom watermark image"
+                  onChange={handleLogoFileChange}
+                  className="hidden"
+                />
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    data-testid="watermark-upload-btn"
+                    disabled={isUploadingLogo}
+                    onClick={() => customLogoInputRef.current?.click()}
+                    className="min-h-[38px] px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-zinc-950 flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                    <span>
+                      {isUploadingLogo
+                        ? 'Processing Logo...'
+                        : watermarkSettings.customImageDataUrl
+                        ? 'Replace Custom Image'
+                        : 'Upload Custom Logo'}
+                    </span>
+                  </button>
+
+                  {watermarkSettings.customImageDataUrl && (
+                    <button
+                      type="button"
+                      data-testid="watermark-reset-custom-btn"
+                      onClick={() => {
+                        setWatermarkUploadError(null);
+                        setWatermarkUploadSuccess('Restored default RORN STUDIO logo.');
+                        onResetCustomWatermark();
+                      }}
+                      className="min-h-[38px] px-3 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-cyan-300" />
+                      <span>Reset to Default RORN STUDIO</span>
+                    </button>
+                  )}
+                </div>
+
+                {watermarkSettings.customImageDataUrl && (
+                  <div
+                    data-testid="watermark-custom-preview-row"
+                    className="rounded-lg border border-white/10 bg-[#121723] px-3 py-2 flex items-center gap-3"
+                  >
+                    <img
+                      src={watermarkSettings.customImageDataUrl}
+                      alt="Uploaded custom watermark thumbnail"
+                      className="w-10 h-10 rounded object-contain bg-black/40 border border-white/10 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-white truncate">
+                        {watermarkSettings.customImageName ?? 'Custom Logo'}
+                      </div>
+                      <div className="text-[10px] font-mono-tabular text-emerald-300">
+                        Active on live preview &amp; video exports
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {watermarkUploadError && (
+                  <p
+                    role="alert"
+                    data-testid="watermark-upload-error"
+                    className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2"
+                  >
+                    {watermarkUploadError}
+                  </p>
+                )}
+
+                {watermarkUploadSuccess && !watermarkUploadError && (
+                  <p
+                    role="status"
+                    data-testid="watermark-upload-success"
+                    className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2 flex items-center gap-1.5"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{watermarkUploadSuccess}</span>
+                  </p>
+                )}
+              </div>
             </div>
           )}
         </div>

@@ -33,6 +33,8 @@ export interface SavedProjectRecord {
   thumbnailSrc?: string;
   clipCount: number;
   exportedCount: number;
+  watermarkRemoved?: boolean;
+  watermarkAdUnlocked?: boolean;
 }
 
 export interface AutoSaveSnapshotRecord {
@@ -48,6 +50,8 @@ export interface AutoSaveSnapshotRecord {
   durationSec: number;
   savedAt: number;
   reason: 'periodic-30s' | 'manual';
+  watermarkRemoved?: boolean;
+  watermarkAdUnlocked?: boolean;
 }
 
 export function computeProjectProgress(params: {
@@ -314,6 +318,8 @@ export function savePeriodicAutoSaveSnapshot(params: {
   playhead: number;
   savedAt?: number;
   reason?: 'periodic-30s' | 'manual';
+  watermarkRemoved?: boolean;
+  watermarkAdUnlocked?: boolean;
 }): AutoSaveSnapshotRecord[] {
   const savedAt = params.savedAt ?? Date.now();
   const snapshot: AutoSaveSnapshotRecord = {
@@ -329,6 +335,8 @@ export function savePeriodicAutoSaveSnapshot(params: {
     durationSec: Number(getProjectDuration(params.clips).toFixed(1)),
     savedAt,
     reason: params.reason ?? 'periodic-30s',
+    watermarkRemoved: params.watermarkRemoved,
+    watermarkAdUnlocked: params.watermarkAdUnlocked,
   };
 
   const existing = loadAutoSaveSnapshots();

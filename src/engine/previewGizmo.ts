@@ -180,10 +180,123 @@ export function hitTestPreviewPoint(params: {
   return null;
 }
 
+export interface SnapGuidesState {
+  x: boolean;
+  y: boolean;
+  leftEdge?: boolean;
+  rightEdge?: boolean;
+  topEdge?: boolean;
+  bottomEdge?: boolean;
+}
+
+export const EMPTY_SNAP_GUIDES: SnapGuidesState = {
+  x: false,
+  y: false,
+  leftEdge: false,
+  rightEdge: false,
+  topEdge: false,
+  bottomEdge: false,
+};
+
 export interface GizmoDragOutput {
   patch: { x?: number; y?: number; scale?: number; rotation?: number };
   snapX: boolean;
   snapY: boolean;
+  snapLeftEdge: boolean;
+  snapRightEdge: boolean;
+  snapTopEdge: boolean;
+  snapBottomEdge: boolean;
+}
+
+export function screenPointToCanvasPoint(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+  canvasWidth: number,
+  canvasHeight: number
+): { px: number; py: number } {
+  return {
+    px: ((clientX - rect.left) / Math.max(1, rect.width)) * canvasWidth,
+    py: ((clientY - rect.top) / Math.max(1, rect.height)) * canvasHeight,
+  };
+}
+
+function applyCenterAndEdgeSnap(params: {
+  rawX: number;
+  rawY: number;
+  boxHalfNormW: number;
+  boxHalfNormH: number;
+  snapEnabled: boolean;
+}): {
+  x: number;
+  y: number;
+  snapX: boolean;
+  snapY: boolean;
+  snapLeftEdge: boolean;
+  snapRightEdge: boolean;
+  snapTopEdge: boolean;
+  snapBottomEdge: boolean;
+} {
+  let nextX = clamp(params.rawX, -1, 1);
+  let nextY = clamp(params.rawY, -1, 1);
+  let snapX = false;
+  let snapY = false;
+  let snapLeftEdge = false;
+  let snapRightEdge = false;
+  let snapTopEdge = false;
+  let snapBottomEdge = false;
+
+  if (!params.snapEnabled) {
+    return {
+      x: Number(nextX.toFixed(3)),
+      y: Number(nextY.toFixed(3)),
+      snapX,
+      snapY,
+      snapLeftEdge,
+      snapRightEdge,
+      snapTopEdge,
+      snapBottomEdge,
+    };
+  }
+
+  const threshold = 0.018;
+  const targetLeftCenter = -0.5 + params.boxHalfNormW;
+  const targetRightCenter = 0.5 - params.boxHalfNormW;
+  const targetTopCenter = -0.5 + params.boxHalfNormH;
+  const targetBottomCenter = 0.5 - params.boxHalfNormH;
+
+  if (Math.abs(nextX) <= threshold) {
+    nextX = 0;
+    snapX = true;
+  } else if (Math.abs(nextX - targetLeftCenter) <= threshold) {
+    nextX = targetLeftCenter;
+    snapLeftEdge = true;
+  } else if (Math.abs(nextX - targetRightCenter) <= threshold) {
+    nextX = targetRightCenter;
+    snapRightEdge = true;
+  }
+
+  if (Math.abs(nextY) <= threshold) {
+    nextY = 0;
+    snapY = true;
+  } else if (Math.abs(nextY - targetTopCenter) <= threshold) {
+    nextY = targetTopCenter;
+    snapTopEdge = true;
+  } else if (Math.abs(nextY - targetBottomCenter) <= threshold) {
+    nextY = targetBottomCenter;
+    snapBottomEdge = true;
+  }
+
+  return {
+    x: Number(nextX.toFixed(3)),
+    y: Number(nextY.toFixed(3)),
+    snapX,
+    snapY,
+    snapLeftEdge,
+    snapRightEdge,
+    snapTopEdge,
+    snapBottomEdge,
+  };
 }
 
 export function computeGizmoDragUpdate(params: {
@@ -197,6 +310,8 @@ export function computeGizmoDragUpdate(params: {
   currCanvasY: number;
   width: number;
   height: number;
+  boxWidth?: number;
+  boxHeight?: number;
   snapToCenter?: boolean;
 }): GizmoDragOutput {
   const {
@@ -210,35 +325,35 @@ export function computeGizmoDragUpdate(params: {
     currCanvasY,
     width,
     height,
+    boxWidth,
+    boxHeight,
     snapToCenter = true,
   } = params;
 
   if (mode === 'move') {
     const dx = (currCanvasX - startCanvasX) / Math.max(1, width);
     const dy = (currCanvasY - startCanvasY) / Math.max(1, height);
-    let nextX = clamp(origTransform.x + dx, -1, 1);
-    let nextY = clamp(origTransform.y + dy, -1, 1);
-    let snapX = false;
-    let snapY = false;
-
-    if (snapToCenter) {
-      if (Math.abs(nextX) <= 0.018) {
-        nextX = 0;
-        snapX = true;
-      }
-      if (Math.abs(nextY) <= 0.018) {
-        nextY = 0;
-        snapY = true;
-      }
-    }
+    const halfNormW = boxWidth ? clamp(boxWidth / (2 * Math.max(1, width)), 0.05, 0.5) : 0.47;
+    const halfNormH = boxHeight ? clamp(boxHeight / (2 * Math.max(1, height)), 0.05, 0.5) : 0.47;
+    const snapped = applyCenterAndEdgeSnap({
+      rawX: origTransform.x + dx,
+      rawY: origTransform.y + dy,
+      boxHalfNormW: halfNormW,
+      boxHalfNormH: halfNormH,
+      snapEnabled: snapToCenter,
+    });
 
     return {
       patch: {
-        x: Number(nextX.toFixed(3)),
-        y: Number(nextY.toFixed(3)),
+        x: snapped.x,
+        y: snapped.y,
       },
-      snapX,
-      snapY,
+      snapX: snapped.snapX,
+      snapY: snapped.snapY,
+      snapLeftEdge: snapped.snapLeftEdge,
+      snapRightEdge: snapped.snapRightEdge,
+      snapTopEdge: snapped.snapTopEdge,
+      snapBottomEdge: snapped.snapBottomEdge,
     };
   }
 
@@ -251,6 +366,10 @@ export function computeGizmoDragUpdate(params: {
       patch: { scale: Number(nextScale.toFixed(3)) },
       snapX: false,
       snapY: false,
+      snapLeftEdge: false,
+      snapRightEdge: false,
+      snapTopEdge: false,
+      snapBottomEdge: false,
     };
   }
 
@@ -270,5 +389,69 @@ export function computeGizmoDragUpdate(params: {
     patch: { rotation: Math.round(normalized) },
     snapX: false,
     snapY: false,
+    snapLeftEdge: false,
+    snapRightEdge: false,
+    snapTopEdge: false,
+    snapBottomEdge: false,
   };
 }
+
+/**
+ * Pure two-finger pinch-to-scale & simultaneous midpoint pan calculator for mobile preview touch.
+ */
+export function computePinchTransformUpdate(params: {
+  origTransform: { x: number; y: number; scale: number; rotation: number };
+  startDistPx: number;
+  currDistPx: number;
+  startMidCanvasX: number;
+  startMidCanvasY: number;
+  currMidCanvasX: number;
+  currMidCanvasY: number;
+  width: number;
+  height: number;
+  baseBoxWidth: number;
+  baseBoxHeight: number;
+  snapEnabled?: boolean;
+}): GizmoDragOutput {
+  const safeStartDist = Math.max(12, params.startDistPx);
+  const ratio = Math.max(0.15, params.currDistPx) / safeStartDist;
+  const nextScale = clamp(params.origTransform.scale * ratio, 0.2, 3.0);
+
+  const scaleFactor = nextScale / Math.max(0.15, params.origTransform.scale);
+  const halfNormW = clamp(
+    (params.baseBoxWidth * scaleFactor) / (2 * Math.max(1, params.width)),
+    0.05,
+    0.6
+  );
+  const halfNormH = clamp(
+    (params.baseBoxHeight * scaleFactor) / (2 * Math.max(1, params.height)),
+    0.05,
+    0.6
+  );
+
+  const dx = (params.currMidCanvasX - params.startMidCanvasX) / Math.max(1, params.width);
+  const dy = (params.currMidCanvasY - params.startMidCanvasY) / Math.max(1, params.height);
+
+  const snapped = applyCenterAndEdgeSnap({
+    rawX: params.origTransform.x + dx,
+    rawY: params.origTransform.y + dy,
+    boxHalfNormW: halfNormW,
+    boxHalfNormH: halfNormH,
+    snapEnabled: params.snapEnabled ?? true,
+  });
+
+  return {
+    patch: {
+      x: snapped.x,
+      y: snapped.y,
+      scale: Number(nextScale.toFixed(3)),
+    },
+    snapX: snapped.snapX,
+    snapY: snapped.snapY,
+    snapLeftEdge: snapped.snapLeftEdge,
+    snapRightEdge: snapped.snapRightEdge,
+    snapTopEdge: snapped.snapTopEdge,
+    snapBottomEdge: snapped.snapBottomEdge,
+  };
+}
+

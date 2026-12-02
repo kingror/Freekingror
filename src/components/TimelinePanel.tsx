@@ -154,6 +154,7 @@ interface TimelinePanelProps {
   onResetMix?: () => void;
   onUndo?: () => void;
   onRedo?: () => void;
+  compactMode?: boolean;
 }
 
 const TRACK_COLORS: Record<string, string> = {
@@ -224,6 +225,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onResetMix,
   onUndo,
   onRedo,
+  compactMode = false,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const rulerScrollRef = useRef<HTMLDivElement>(null);
@@ -249,7 +251,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   } | null>(null);
   const [gestureFeedback, setGestureFeedback] = useState<string | null>(null);
   const gestureTimerRef = useRef<number | null>(null);
-  const trackRowHeight = 38;
+  const trackRowHeight = compactMode ? 32 : 35;
   const [waveformZoom, setWaveformZoom] = useState(1);
   const [waveformPopoverOpen, setWaveformPopoverOpen] = useState(false);
   const [waveformSilenceDetail, setWaveformSilenceDetail] = useState(true);
@@ -1230,11 +1232,15 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
   return (
     <section
-      className="relative h-[272px] sm:h-[292px] lg:h-[304px] max-h-[48dvh] shrink-0 border-t border-white/10 bg-[#0D0F14] flex flex-col select-none"
+      className={`relative ${
+        compactMode
+          ? 'h-[168px] sm:h-[178px] lg:h-[184px] max-h-[36dvh]'
+          : 'h-[212px] sm:h-[224px] lg:h-[234px] max-h-[42dvh]'
+      } [@media(max-height:500px)]:h-[104px] shrink-0 border-t border-white/10 bg-[#080A0E] flex flex-col select-none transition-[height] duration-150`}
       aria-label="Multi-Track Timeline"
     >
       {/* Timeline Action Toolbar */}
-      <div className="h-10 shrink-0 border-b border-white/10 px-2 lg:px-3 flex items-center justify-between gap-1 bg-[#11141B] overflow-x-auto no-scrollbar">
+      <div className="h-10 [@media(max-height:500px)]:h-8 shrink-0 border-b border-white/10 px-2 lg:px-3 flex items-center justify-between gap-1 bg-[#11141B] overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
@@ -2365,16 +2371,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                   <span className="text-[11px] font-medium truncate drop-shadow-xs">
                                     {clip.emojiConfig ? `${clip.emojiConfig.emoji} ${clip.name}` : clip.name}
                                   </span>
-                                  {(clipGroup || clip.blurRegion?.enabled || clip.audio.targetLufs !== undefined || clip.speed !== 1 || totalKfCount > 0) && (
+                                  {(clipGroup || clip.audio.targetLufs !== undefined || clip.speed !== 1 || totalKfCount > 0) && (
                                     <div className="flex items-center gap-1 shrink-0 text-[9.5px] font-mono-tabular bg-[#090B0F]/80 px-1.5 py-0.5 rounded">
                                       {clipGroup && (
                                         <span className="text-violet-300" title={`Group: ${clipGroup.name}`}>
                                           Grp
-                                        </span>
-                                      )}
-                                      {clip.blurRegion?.enabled && (
-                                        <span className="text-cyan-300" title="Selective Region Blur">
-                                          Blur
                                         </span>
                                       )}
                                       {clip.audio.targetLufs !== undefined && (

@@ -13,10 +13,13 @@ import type { AspectRatio, TimelineClip, TimelineTrack } from '../types/editor';
 import type { SavedProjectRecord } from '../engine/projectStorage';
 import { buildTemplatePreviewData } from '../engine/projectTemplates';
 import { SAMPLE_IMAGES } from '../engine/sampleProject';
+import { DEFAULT_WATERMARK_SETTINGS, type WatermarkSettings } from '../engine/watermark';
 
 interface TemplatePreviewModalProps {
   templateId: string | null;
   existingProjects: SavedProjectRecord[];
+  showWatermark?: boolean;
+  watermarkSettings?: WatermarkSettings;
   onClose: () => void;
   onConfirmApply: (templateId: string, customTitle?: string) => void;
 }
@@ -76,6 +79,8 @@ function getLutOverlayClass(lutId: string): string {
 export const TemplatePreviewModal: React.FC<TemplatePreviewModalProps> = ({
   templateId,
   existingProjects,
+  showWatermark = true,
+  watermarkSettings = DEFAULT_WATERMARK_SETTINGS,
   onClose,
   onConfirmApply,
 }) => {
@@ -90,15 +95,19 @@ export const TemplatePreviewModal: React.FC<TemplatePreviewModalProps> = ({
   const rafRef = useRef<number | null>(null);
   const lastTickRef = useRef<number>(0);
 
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
+
   useEffect(() => {
-    if (!preview) {
+    const current = previewRef.current;
+    if (!templateId || !current) {
       setIsPlaying(false);
       return;
     }
-    setCustomTitle(preview.suggestedTitle);
-    setPreviewTime(preview.initialPlayhead);
+    setCustomTitle(current.suggestedTitle);
+    setPreviewTime(current.initialPlayhead);
     setIsPlaying(false);
-  }, [preview]);
+  }, [templateId]);
 
   useEffect(() => {
     if (!templateId) return;
@@ -295,15 +304,47 @@ export const TemplatePreviewModal: React.FC<TemplatePreviewModalProps> = ({
                     );
                   })}
 
-                  {/* Top Corner Live Clip Info */}
-                  <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1.5 pointer-events-none text-[9px] font-mono-tabular">
-                    <span className="rounded bg-black/75 px-1.5 py-0.5 text-cyan-200 border border-white/10 truncate max-w-[68%]">
-                      {mainVideoClip?.name.replace(/^Dummy\s+(?:A-Cam:\s+|Hero:\s+)?/i, '') ?? 'Canvas Frame'}
-                    </span>
-                    <span className="rounded bg-black/75 px-1.5 py-0.5 text-slate-200 border border-white/10 shrink-0">
-                      {template.aspectRatio}
-                    </span>
-                  </div>
+                  {/* Active RORN STUDIO / Custom Watermark Preview Overlay */}
+                  {showWatermark && (
+                    <div
+                      data-testid="template-preview-watermark"
+                      style={{ opacity: watermarkSettings.opacity / 100 }}
+                      className={`absolute z-10 pointer-events-none ${
+                        watermarkSettings.corner === 'top-left'
+                          ? 'top-2 left-2'
+                          : watermarkSettings.corner === 'bottom-left'
+                          ? 'bottom-2 left-2'
+                          : watermarkSettings.corner === 'bottom-right'
+                          ? 'bottom-2 right-2'
+                          : 'top-2 right-2'
+                      }`}
+                    >
+                      {watermarkSettings.customImageDataUrl ? (
+                        <img
+                          src={watermarkSettings.customImageDataUrl}
+                          alt="Custom watermark"
+                          className="h-7 max-w-[96px] object-contain rounded shadow-md"
+                        />
+                      ) : (
+                        <div className="flex items-center gap-1 rounded border border-cyan-400/70 bg-[#090E1A]/88 px-2 py-0.5 shadow-lg">
+                          <span className="w-3.5 h-3.5 rounded-sm bg-slate-900 border border-amber-400/80 flex items-center justify-center text-[8px] font-extrabold text-white">
+                            R
+                          </span>
+                          <span className="text-[9.5px] font-extrabold tracking-wide text-white">
+                            RORN <span className="text-sky-400 font-bold">STUDIO</span>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Clip & Aspect Info below frame so all 4 watermark corners stay clear */}
+                <div className="w-full flex items-center justify-between gap-2 text-[10px] font-mono-tabular text-slate-400">
+                  <span className="truncate">
+                    {mainVideoClip?.name.replace(/^Dummy\s+(?:A-Cam:\s+|Hero:\s+)?/i, '') ?? 'Canvas Frame'}
+                  </span>
+                  <span className="shrink-0 text-cyan-300">{template.aspectRatio}</span>
                 </div>
 
                 {/* Scrubber & Marker Jump Controls */}

@@ -249,19 +249,30 @@ export const AudioMixerOverlay: React.FC<AudioMixerOverlayProps> = ({
     clipping: false,
   });
 
+  const getLiveAudioLevelsRef = useRef(getLiveAudioLevels);
+  getLiveAudioLevelsRef.current = getLiveAudioLevels;
+
   useEffect(() => {
-    if (!open || !isPlaying || !getLiveAudioLevels) {
-      setLiveMasterSnap({ rms: 0, peak: 0, peakDb: -Infinity, clipping: false });
+    const readLevels = getLiveAudioLevelsRef.current;
+    if (!open || !isPlaying || !readLevels) {
+      setLiveMasterSnap((prev) =>
+        prev.rms === 0 && prev.peak === 0 && !prev.clipping && prev.peakDb === -Infinity
+          ? prev
+          : { rms: 0, peak: 0, peakDb: -Infinity, clipping: false }
+      );
       return;
     }
     let raf = 0;
     const poll = () => {
-      setLiveMasterSnap(getLiveAudioLevels());
+      const fn = getLiveAudioLevelsRef.current;
+      if (fn) {
+        setLiveMasterSnap(fn());
+      }
       raf = requestAnimationFrame(poll);
     };
     raf = requestAnimationFrame(poll);
     return () => cancelAnimationFrame(raf);
-  }, [open, isPlaying, getLiveAudioLevels]);
+  }, [open, isPlaying]);
 
   const mixerTracks = useMemo(() => getMixerTracks(tracks, clips), [tracks, clips]);
   const anySolo = useMemo(() => hasAnySoloAudioTrack(tracks), [tracks]);

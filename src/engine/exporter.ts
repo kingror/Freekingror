@@ -10,6 +10,7 @@ import {
   computeEffectiveTrackAndClipGain,
   isTrackAudible,
 } from './audioMixer';
+import type { WatermarkSettings } from './watermark';
 
 export interface ExportResult {
   blobUrl: string;
@@ -347,10 +348,24 @@ export async function renderProjectExport(params: {
   aspectRatio: AspectRatio;
   settings: ExportSettings;
   projectTitle: string;
+  showWatermark?: boolean;
+  watermarkSettings?: WatermarkSettings;
   onProgress: (pct: number) => void;
   signal: AbortSignal;
 }): Promise<ExportResult> {
-  const { clips, tracks, groups, assets, aspectRatio, settings, projectTitle, onProgress, signal } = params;
+  const {
+    clips,
+    tracks,
+    groups,
+    assets,
+    aspectRatio,
+    settings,
+    projectTitle,
+    showWatermark = true,
+    watermarkSettings,
+    onProgress,
+    signal,
+  } = params;
   const totalDuration = Math.max(1, getProjectDuration(clips));
   const safeSlug = (projectTitle || 'rorn_export')
     .toLowerCase()
@@ -412,6 +427,23 @@ export async function renderProjectExport(params: {
 
   try {
     const cache = new MediaElementCache();
+    if (showWatermark && watermarkSettings?.customImageDataUrl && typeof Image !== 'undefined') {
+      await new Promise<void>((resolve) => {
+        const wmImg = new Image();
+        wmImg.crossOrigin = 'anonymous';
+        const timer = setTimeout(() => resolve(), 800);
+        wmImg.onload = () => {
+          clearTimeout(timer);
+          cache.preloadImage(watermarkSettings.customImageDataUrl!, wmImg);
+          resolve();
+        };
+        wmImg.onerror = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        wmImg.src = watermarkSettings.customImageDataUrl!;
+      });
+    }
     const runCapturePass = async (
       withAudio: boolean
     ): Promise<{ blob: Blob; mimeType: string; ext: string }> => {
@@ -528,6 +560,8 @@ export async function renderProjectExport(params: {
           isPlaying: false,
           animateEffects: true,
           preferProxy: false,
+          showWatermark,
+          watermarkSettings,
           showSafeMargins: false,
           computeHistogram: false,
         });

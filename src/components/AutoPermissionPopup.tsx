@@ -1,36 +1,64 @@
 import React, { useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
-import type { DetectedAndroidRuntime } from '../engine/permissionsManager';
+import { Bell, FolderOpen, HardDrive, Image, Music, ShieldCheck } from 'lucide-react';
+import type {
+  AndroidPermissionSpec,
+  DetectedAndroidRuntime,
+  PermissionCapability,
+  SequentialPermissionQueueState,
+} from '../engine/permissionsManager';
 
 interface AutoPermissionPopupProps {
   open: boolean;
   runtime: DetectedAndroidRuntime;
-  onAllow: () => Promise<void>;
-  onDismiss: () => void;
+  queueState: SequentialPermissionQueueState | null;
+  onResolveStep: (perm: AndroidPermissionSpec, allow: boolean) => Promise<void>;
 }
 
+function getPermissionIcon(capability: PermissionCapability) {
+  switch (capability) {
+    case 'videoStorage':
+    case 'partialMedia':
+      return <FolderOpen className="w-5 h-5 text-[#00FFFF]" />;
+    case 'imageStorage':
+      return <Image className="w-5 h-5 text-[#00F3FF]" />;
+    case 'audioStorage':
+      return <Music className="w-5 h-5 text-[#00FFFF]" />;
+    case 'notifications':
+      return <Bell className="w-5 h-5 text-[#00F3FF]" />;
+    case 'persistentStorage':
+      return <HardDrive className="w-5 h-5 text-[#00FFFF]" />;
+    default:
+      return <ShieldCheck className="w-5 h-5 text-[#00FFFF]" />;
+  }
+}
+
+/**
+ * Emulates native Android runtime system permission dialogs launched automatically
+ * one-by-one on startup over the active workspace (no separate permission screen).
+ */
 export const AutoPermissionPopup: React.FC<AutoPermissionPopupProps> = ({
   open,
   runtime,
-  onAllow,
-  onDismiss,
+  queueState,
+  onResolveStep,
 }) => {
   const [busy, setBusy] = useState(false);
 
-  if (!open) return null;
+  if (!open || !queueState || queueState.completed) return null;
+  const activePerm = queueState.permissions[queueState.currentIndex];
+  if (!activePerm) return null;
 
-  const handleAllow = async () => {
+  const stepNumber = queueState.currentIndex + 1;
+  const totalSteps = queueState.permissions.length;
+
+  const handleDecision = async (allow: boolean) => {
     setBusy(true);
     try {
-      await onAllow();
+      await onResolveStep(activePerm, allow);
     } finally {
       setBusy(false);
     }
   };
-
-  const versionTitle = runtime.isAndroid
-    ? `Android ${runtime.androidVersion} (API ${runtime.apiLevel})`
-    : `Studio Media Access`;
 
   return (
     <div
@@ -38,64 +66,64 @@ export const AutoPermissionPopup: React.FC<AutoPermissionPopupProps> = ({
       aria-modal="true"
       aria-labelledby="auto-perm-popup-title"
       data-testid="auto-permission-popup"
-      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      data-perm-step={stepNumber}
+      data-perm-total={totalSteps}
+      data-perm-id={activePerm.id}
+      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
     >
-      <div className="w-full max-w-sm rounded-2xl border border-emerald-400/30 bg-[#10141E] p-5 shadow-2xl space-y-4">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5 text-emerald-300" />
+      <div className="w-full max-w-[340px] rounded-2xl border border-[#00F3FF]/35 bg-[#0A0D14]/95 backdrop-blur-xl p-5 shadow-[0_18px_50px_rgba(0,0,0,0.85)] space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="w-10 h-10 rounded-full bg-[#00FFFF]/12 border border-[#00FFFF]/40 flex items-center justify-center shrink-0">
+            {getPermissionIcon(activePerm.capability)}
           </div>
-          <div className="min-w-0">
-            <h2
-              id="auto-perm-popup-title"
-              className="text-sm font-semibold text-white leading-snug"
-            >
-              Allow RORN Media &amp; Export Access?
-            </h2>
-            <p
-              data-testid="auto-perm-detected-os"
-              className="text-[11px] font-mono-tabular text-emerald-300 mt-0.5"
-            >
-              {versionTitle} · {runtime.profile.storageModel}
-            </p>
-          </div>
+          <span
+            data-testid="auto-perm-step-badge"
+            className="text-[10px] font-mono-tabular px-2 py-0.5 rounded-full border border-[#00F3FF]/35 bg-[#00F3FF]/10 text-[#00FFFF]"
+          >
+            {stepNumber} of {totalSteps}
+          </span>
         </div>
 
-        <ul
-          data-testid="auto-perm-scope-list"
-          className="space-y-1.5 rounded-xl border border-white/10 bg-[#0A0D13] p-3"
-        >
-          {runtime.requiredPermissions.map((perm) => (
-            <li key={perm.id} className="text-[11px] text-zinc-200 flex items-start gap-2">
-              <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-              <div className="min-w-0">
-                <div className="font-medium text-white truncate">{perm.label}</div>
-                <div className="text-[10px] text-zinc-400 leading-snug">
-                  {perm.requiredForFeature}
-                </div>
-              </div>
-            </li>
-          ))}
-        </ul>
-
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            data-testid="auto-perm-dismiss-btn"
-            disabled={busy}
-            onClick={onDismiss}
-            className="min-h-[40px] rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-medium text-zinc-300 disabled:opacity-50"
+        <div className="space-y-1.5">
+          <h2
+            id="auto-perm-popup-title"
+            className="text-sm font-semibold text-white leading-snug"
           >
-            Not Now
-          </button>
+            Allow <span className="text-[#00FFFF]">RORN</span> to access{' '}
+            {activePerm.label.toLowerCase()}?
+          </h2>
+          <p className="text-[11px] text-zinc-300 leading-relaxed">
+            {activePerm.requiredForFeature}
+          </p>
+          <p
+            data-testid="auto-perm-detected-os"
+            className="text-[10px] font-mono-tabular text-zinc-400 pt-0.5 truncate"
+          >
+            {runtime.isAndroid
+              ? `Android ${runtime.androidVersion} (API ${runtime.apiLevel})`
+              : `API ${runtime.apiLevel}`}{' '}
+            · {activePerm.manifestPermission.replace('android.permission.', '')}
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-1.5 pt-1">
           <button
             type="button"
             data-testid="auto-perm-allow-btn"
             disabled={busy}
-            onClick={handleAllow}
-            className="min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 transition-colors disabled:opacity-50"
+            onClick={() => void handleDecision(true)}
+            className="min-h-[40px] w-full rounded-xl bg-[#00FFFF] hover:bg-[#00F3FF] text-xs font-semibold text-black transition-colors disabled:opacity-50"
           >
-            {busy ? 'Requesting...' : 'Allow'}
+            {busy ? 'Allowing...' : 'Allow'}
+          </button>
+          <button
+            type="button"
+            data-testid="auto-perm-dismiss-btn"
+            disabled={busy}
+            onClick={() => void handleDecision(false)}
+            className="min-h-[40px] w-full rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/[0.1] text-xs font-medium text-zinc-200 transition-colors disabled:opacity-50"
+          >
+            Don&apos;t allow
           </button>
         </div>
       </div>

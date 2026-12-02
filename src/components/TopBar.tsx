@@ -63,7 +63,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     : 'All changes saved to internal storage';
 
   return (
-    <header className="h-[54px] shrink-0 border-b border-white/10 bg-[#0D0F14] px-2 sm:px-3 lg:px-5 flex items-center justify-between gap-1.5 sm:gap-2 overflow-hidden">
+    <header className="h-[54px] [@media(max-height:500px)]:h-[40px] shrink-0 border-b border-white/10 bg-[#0D0F14] px-2 sm:px-3 lg:px-5 flex items-center justify-between gap-1.5 sm:gap-2 overflow-hidden">
       {/* Zone 1: Back to Home + Cool Animated RORN mark + editable project name + internal storage auto-save icon */}
       <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0 overflow-hidden">
         {onBackToHome && (

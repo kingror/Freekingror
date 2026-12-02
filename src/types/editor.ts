@@ -267,26 +267,6 @@ export interface NeonConfig {
   pulseSpeed: number; // 0 to 5 Hz (0 = steady)
 }
 
-export type BlurType =
-  | 'gaussian'
-  | 'mosaic'
-  | 'box'
-  | 'radial'
-  | 'motion'
-  | 'frosted';
-
-export interface BlurRegionConfig {
-  enabled: boolean;
-  shape: 'rect' | 'ellipse';
-  blurType?: BlurType; // optical blur kernel style (defaults to 'gaussian')
-  x: number; // normalized 0..1 center X on frame
-  y: number; // normalized 0..1 center Y on frame
-  width: number; // normalized 0.06..1 width on frame
-  height: number; // normalized 0.06..1 height on frame
-  intensity: number; // 0..100 blur strength
-  feather: number; // 0..100 edge softness
-}
-
 export interface TimelineClip {
   id: string;
   assetId: string;
@@ -311,7 +291,6 @@ export interface TimelineClip {
   vfx: VfxConfig;
   chromaKey: ChromaKeyConfig;
   neon?: NeonConfig;
-  blurRegion?: BlurRegionConfig;
   transitionIn: TransitionConfig;
   fadeIn?: number; // seconds (visual + timeline fade-in duration)
   fadeOut?: number; // seconds (visual + timeline fade-out duration)

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, Film, FolderOpen, Loader2, Share2, X, Zap } from 'lucide-react';
+import { Crown, Download, Film, FolderOpen, Loader2, Share2, ShieldCheck, X, Zap } from 'lucide-react';
 import type {
   AspectRatio,
   ClipGroup,
@@ -33,6 +33,7 @@ import {
 } from '../engine/googleAds';
 import { GoogleVideoAdGate } from './GoogleVideoAdGate';
 import { GalleryExportSuccessView } from './GalleryExportSuccessView';
+import type { WatermarkSettings } from '../engine/watermark';
 
 const EXPORT_ASPECT_RATIOS: AspectRatio[] = ['16:9', '9:16', '1:1', '4:5', '21:9'];
 
@@ -46,6 +47,11 @@ interface ExportModalProps {
   groups?: ClipGroup[];
   assets: MediaAsset[];
   savedGallery: SavedGalleryItem[];
+  showWatermark?: boolean;
+  watermarkUnlocked?: boolean;
+  watermarkSettings?: WatermarkSettings;
+  onRequestWatermarkAction?: () => void;
+  onOpenWatermarkSettings?: () => void;
   onSaveToGallery: (
     result: ExportResult,
     adUnitId: string,
@@ -63,6 +69,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   groups,
   assets,
   savedGallery,
+  showWatermark = true,
+  watermarkUnlocked = false,
+  watermarkSettings,
+  onRequestWatermarkAction,
+  onOpenWatermarkSettings,
   onSaveToGallery,
 }) => {
   const [activeView, setActiveView] = useState<'export' | 'gallery'>('export');
@@ -84,10 +95,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const abortRef = useRef<AbortController | null>(null);
 
+  const wasOpenRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setExportAspectRatio(aspectRatio);
     }
+    wasOpenRef.current = open;
   }, [open, aspectRatio]);
 
   useEffect(() => {
@@ -96,12 +112,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       if (e.key === 'Escape' && status !== 'rendering') {
         abortRef.current?.abort();
         setStatus('idle');
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, status, onClose]);
+  }, [open, status]);
 
   const handleAdUnlock = useCallback((adUnitId: string, passLabel?: string) => {
     setVerifiedAdUnitId(adUnitId);
@@ -158,6 +174,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         aspectRatio: activeAr,
         settings: activeSettings,
         projectTitle,
+        showWatermark,
+        watermarkSettings,
         onProgress: setProgress,
         signal: ctrl.signal,
       });
@@ -354,6 +372,75 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
           ) : (
             <>
+              {/* RORN STUDIO Watermark Status & Video Ad Removal Gate */}
+              <div
+                data-testid="export-watermark-card"
+                className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 ${
+                  !showWatermark
+                    ? 'border-emerald-500/35 bg-emerald-500/10'
+                    : 'border-cyan-500/30 bg-cyan-500/[0.07]'
+                }`}
+              >
+                <div className="min-w-0 flex items-center gap-2">
+                  {!showWatermark ? (
+                    <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+                  ) : (
+                    <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">
+                      {watermarkSettings?.customImageDataUrl
+                        ? `Custom Watermark (${watermarkSettings.customImageName ?? 'Image'})`
+                        : 'RORN STUDIO Watermark'}
+                    </div>
+                    <div className="text-[10.5px] text-zinc-400 truncate">
+                      {!showWatermark
+                        ? 'Removed · Video Ad Unlocked'
+                        : `${watermarkSettings?.corner ?? 'top-right'} · ${
+                            watermarkSettings?.opacity ?? 92
+                          }% opacity · ${
+                            watermarkUnlocked ? 'Ad removal unlocked' : 'Watch video ad to remove'
+                          }`}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onOpenWatermarkSettings && (
+                    <button
+                      type="button"
+                      data-testid="export-customize-watermark-btn"
+                      disabled={status === 'rendering'}
+                      onClick={() => {
+                        handleClose();
+                        onOpenWatermarkSettings();
+                      }}
+                      className="px-2 py-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-[11px] font-medium text-zinc-200 whitespace-nowrap disabled:opacity-40"
+                    >
+                      Customize
+                    </button>
+                  )}
+                  {onRequestWatermarkAction && (
+                    <button
+                      type="button"
+                      data-testid="export-remove-logo-btn"
+                      disabled={status === 'rendering'}
+                      onClick={onRequestWatermarkAction}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 ${
+                        !showWatermark
+                          ? 'border border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                          : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
+                      }`}
+                    >
+                      {!showWatermark
+                        ? 'Show Logo'
+                        : watermarkUnlocked
+                        ? 'Hide Logo'
+                        : 'Watch Ad to Remove'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
               {/* One-Tap Social Media & Codec Presets */}
               <div className="space-y-2" data-testid="export-social-presets">
                 <div className="flex items-center justify-between gap-2">

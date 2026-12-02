@@ -31,6 +31,7 @@ import {
 } from '../engine/projectTemplates';
 import { RornLogo } from './RornLogo';
 import { TemplatePreviewModal } from './TemplatePreviewModal';
+import type { WatermarkSettings } from '../engine/watermark';
 
 interface HomeScreenProps {
   projects: SavedProjectRecord[];
@@ -46,6 +47,8 @@ interface HomeScreenProps {
   onImportArchivedZip: (file: File) => Promise<{ title: string }>;
   onOpenFormats: () => void;
   onOpenSettings?: () => void;
+  showWatermark?: boolean;
+  watermarkSettings?: WatermarkSettings;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -62,6 +65,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onImportArchivedZip,
   onOpenFormats,
   onOpenSettings,
+  showWatermark,
+  watermarkSettings,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<TemplateCategory>('All');
   const [templateSearch, setTemplateSearch] = useState('');
@@ -771,6 +776,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       <TemplatePreviewModal
         templateId={previewTemplateId}
         existingProjects={projects}
+        showWatermark={showWatermark}
+        watermarkSettings={watermarkSettings}
         onClose={() => setPreviewTemplateId(null)}
         onConfirmApply={(tplId, customTitle) => {
           setPreviewTemplateId(null);

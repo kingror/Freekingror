@@ -6,6 +6,7 @@ import {
   isTrackAudible,
   volumePctToLinearGain,
 } from './audioMixer';
+import { computeSmoothVideoSync } from './previewPerformance';
 
 interface AudioNodeGraph {
   element: HTMLAudioElement;
@@ -35,6 +36,11 @@ export class StudioAudioEngine {
   private analyser: AnalyserNode | null = null;
   private timeDomainBuf: Float32Array<ArrayBuffer> | null = null;
   private playingActive = false;
+  private lastTracksRef: TimelineTrack[] | null = null;
+  private cachedTrackMap = new Map<string, TimelineTrack>();
+  private lastAssetsRef: MediaAsset[] | null = null;
+  private cachedAssetMap = new Map<string, MediaAsset>();
+  private activeIdsScratch = new Set<string>();
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -180,9 +186,24 @@ export class StudioAudioEngine {
       this.pauseAll();
       return;
     }
-    const trackMap = new Map(tracks.map((t) => [t.id, t]));
-    const assetMap = new Map(assets.map((a) => [a.id, a]));
-    const activeIds = new Set<string>();
+    if (this.lastTracksRef !== tracks) {
+      this.lastTracksRef = tracks;
+      this.cachedTrackMap.clear();
+      for (let i = 0; i < tracks.length; i++) {
+        this.cachedTrackMap.set(tracks[i].id, tracks[i]);
+      }
+    }
+    if (this.lastAssetsRef !== assets) {
+      this.lastAssetsRef = assets;
+      this.cachedAssetMap.clear();
+      for (let i = 0; i < assets.length; i++) {
+        this.cachedAssetMap.set(assets[i].id, assets[i]);
+      }
+    }
+    const trackMap = this.cachedTrackMap;
+    const assetMap = this.cachedAssetMap;
+    const activeIds = this.activeIdsScratch;
+    activeIds.clear();
     let anyLimiterActive = false;
 
     if (this.masterGain && this.ctx) {
@@ -237,8 +258,17 @@ export class StudioAudioEngine {
       graph.mid.gain.setTargetAtTime(clip.audio.eqMid, now, 0.03);
       graph.treble.gain.setTargetAtTime(clip.audio.eqTreble, now, 0.03);
 
-      const effRate = clamp(clip.speed * globalPlaybackRate, 0.25, 4);
-      if (Math.abs(graph.element.playbackRate - effRate) > 0.05) {
+      const baseRate = clamp(clip.speed * globalPlaybackRate, 0.25, 4);
+      const syncDecision = computeSmoothVideoSync({
+        currentTimeSec: graph.element.currentTime,
+        targetTimeSec: Math.max(0, targetSrcTime),
+        basePlaybackRate: baseRate,
+        isPlaying: true,
+        isSeeking: graph.element.seeking,
+      });
+
+      const effRate = clamp(syncDecision.effectivePlaybackRate, 0.25, 4);
+      if (Math.abs(graph.element.playbackRate - effRate) > 0.025) {
         try {
           graph.element.playbackRate = effRate;
         } catch {
@@ -246,7 +276,7 @@ export class StudioAudioEngine {
         }
       }
 
-      if (Math.abs(graph.element.currentTime - targetSrcTime) > 0.3) {
+      if (syncDecision.shouldSeek && !graph.element.seeking) {
         graph.element.currentTime = Math.max(0, targetSrcTime);
       }
       if (graph.element.paused) {

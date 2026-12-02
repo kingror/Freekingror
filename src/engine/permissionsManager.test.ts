@@ -4,12 +4,15 @@ import {
   AUTO_PERMISSION_STORAGE_KEY,
   MIN_ANDROID_SDK,
   TARGET_ANDROID_SDK,
+  buildSequentialPermissionQueue,
   clampAndroidApiLevel,
+  computePermissionReadiness,
   computeTemporaryCacheStats,
   detectAndroidRuntime,
   formatStorageBytes,
   getAndroidPermissionMatrix,
   getAndroidSdkProfile,
+  resolveNextSequentialPermission,
   shouldTriggerAutoPermissionPopup,
 } from './permissionsManager';
 import type { MediaAsset } from '../types/editor';
@@ -75,6 +78,45 @@ test('detectAndroidRuntime automatically matches device Android version and gate
   assert.equal(shouldTriggerAutoPermissionPopup((k) => store.get(k) ?? null, android14), false);
 });
 
+test('sequential launch permission queue filters granted items and advances cleanly step-by-step', () => {
+  const android14 = detectAndroidRuntime(
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36'
+  );
+  let queue = buildSequentialPermissionQueue(android14, {
+    audioStorage: 'granted',
+    notifications: 'prompt',
+  });
+
+  // audioStorage should be skipped because it was already granted
+  assert.ok(!queue.permissions.some((p) => p.capability === 'audioStorage'));
+  assert.equal(queue.currentIndex, 0);
+  assert.equal(queue.completed, false);
+
+  const total = queue.permissions.length;
+  assert.ok(total >= 2);
+
+  // Grant step 0 (videoStorage), verify readiness updates
+  const firstPerm = queue.permissions[0];
+  queue = resolveNextSequentialPermission(queue, firstPerm.id, 'granted');
+  assert.equal(queue.currentIndex, 1);
+  assert.equal(queue.completed, false);
+
+  let readiness = computePermissionReadiness(queue);
+  assert.equal(readiness.grantedCount, 1);
+  assert.equal(readiness.pendingCount, total - 1);
+  assert.equal(readiness.readyForEditing, true);
+
+  // Deny remaining permissions sequentially until queue finishes
+  while (!queue.completed) {
+    const curr = queue.permissions[queue.currentIndex];
+    queue = resolveNextSequentialPermission(queue, curr.id, 'denied');
+  }
+  readiness = computePermissionReadiness(queue);
+  assert.equal(queue.completed, true);
+  assert.equal(readiness.pendingCount, 0);
+  assert.equal(readiness.deniedCount, total - 1);
+});
+
 test('computeTemporaryCacheStats aggregates generated proxy bytes and cached element overhead', () => {
   const assets = [
     {
@@ -102,3 +144,4 @@ test('computeTemporaryCacheStats aggregates generated proxy bytes and cached ele
   assert.equal(formatStorageBytes(512), '512 B');
   assert.equal(formatStorageBytes(2048), '2.0 KB');
 });
+

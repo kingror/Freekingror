@@ -618,8 +618,12 @@ const EXPANDED_LUT_PRESETS: LutPreset[] = EXPANDED_LUT_SPECS.map((s) => ({
 
 export const LUT_PRESETS: LutPreset[] = [...CORE_LUT_PRESETS, ...EXPANDED_LUT_PRESETS];
 
+const LUT_PRESET_MAP = new Map<string, LutPreset>(LUT_PRESETS.map((l) => [l.id, l]));
+const FILTER_STRING_CACHE = new Map<string, string>();
+const MAX_FILTER_CACHE_SIZE = 256;
+
 export function getLutPreset(lutId: string): LutPreset {
-  return LUT_PRESETS.find((l) => l.id === lutId) ?? LUT_PRESETS[0];
+  return LUT_PRESET_MAP.get(lutId) ?? LUT_PRESETS[0];
 }
 
 export interface EqPresetDef {
@@ -651,23 +655,29 @@ export function computeAutoEnhanceGrade(current: ColorGrade): ColorGrade {
 }
 
 export function buildCanvasFilterString(grade: ColorGrade, vfx?: VfxConfig): string {
+  const blurVal = vfx?.blur ?? 0;
+  const cacheKey = `${grade.lutId}|${grade.exposure}|${grade.contrast}|${grade.saturation}|${grade.hue ?? 0}|${grade.tint}|${grade.temperature}|${blurVal}`;
+  const cached = FILTER_STRING_CACHE.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const lut = getLutPreset(grade.lutId);
   const exposure = clamp(100 + grade.exposure + lut.exposureBias, 20, 220);
   const contrast = clamp(100 + grade.contrast + lut.contrastBias, 30, 240);
   const saturate = clamp(100 + grade.saturation + lut.saturationBias, 0, 260);
   const hueRotate = clamp((grade.hue ?? 0) + lut.hueBias + (grade.tint + lut.tintBias) * 0.45, -180, 180);
   const sepia = clamp(Math.max(0, (grade.temperature + lut.temperatureBias) * 0.35), 0, 55);
-  const blurPx = vfx && vfx.blur > 0 ? clamp((vfx.blur / 100) * 14, 0, 16) : 0;
+  const blurPx = blurVal > 0 ? clamp((blurVal / 100) * 14, 0, 16) : 0;
 
-  const parts = [
-    `brightness(${exposure.toFixed(0)}%)`,
-    `contrast(${contrast.toFixed(0)}%)`,
-    `saturate(${saturate.toFixed(0)}%)`,
-  ];
-  if (Math.abs(hueRotate) >= 1) parts.push(`hue-rotate(${hueRotate.toFixed(1)}deg)`);
-  if (sepia >= 1) parts.push(`sepia(${sepia.toFixed(0)}%)`);
-  if (blurPx >= 0.2) parts.push(`blur(${blurPx.toFixed(1)}px)`);
-  return parts.join(' ');
+  let result = `brightness(${exposure.toFixed(0)}%) contrast(${contrast.toFixed(0)}%) saturate(${saturate.toFixed(0)}%)`;
+  if (Math.abs(hueRotate) >= 1) result += ` hue-rotate(${hueRotate.toFixed(1)}deg)`;
+  if (sepia >= 1) result += ` sepia(${sepia.toFixed(0)}%)`;
+  if (blurPx >= 0.2) result += ` blur(${blurPx.toFixed(1)}px)`;
+
+  if (FILTER_STRING_CACHE.size >= MAX_FILTER_CACHE_SIZE) {
+    FILTER_STRING_CACHE.clear();
+  }
+  FILTER_STRING_CACHE.set(cacheKey, result);
+  return result;
 }
 
 export function hexToRgb(hex: string): [number, number, number] {
@@ -947,15 +957,29 @@ export interface HistogramData {
   luma: number[];
 }
 
+export interface HistogramScratch {
+  r: Int32Array;
+  g: Int32Array;
+  b: Int32Array;
+  l: Int32Array;
+}
+
 export function computeHistogramBins(
   rgba: Uint8ClampedArray,
   bins = 32,
-  stride = 4
+  stride = 4,
+  scratch?: HistogramScratch
 ): HistogramData {
-  const rBins = new Array<number>(bins).fill(0);
-  const gBins = new Array<number>(bins).fill(0);
-  const bBins = new Array<number>(bins).fill(0);
-  const lBins = new Array<number>(bins).fill(0);
+  const rBins = scratch && scratch.r.length === bins ? scratch.r : new Int32Array(bins);
+  const gBins = scratch && scratch.g.length === bins ? scratch.g : new Int32Array(bins);
+  const bBins = scratch && scratch.b.length === bins ? scratch.b : new Int32Array(bins);
+  const lBins = scratch && scratch.l.length === bins ? scratch.l : new Int32Array(bins);
+  if (scratch) {
+    rBins.fill(0);
+    gBins.fill(0);
+    bBins.fill(0);
+    lBins.fill(0);
+  }
 
   const step = Math.max(1, stride) * 4;
   for (let i = 0; i < rgba.length; i += step) {
@@ -965,15 +989,22 @@ export function computeHistogramBins(
     const b = rgba[i + 2];
     const l = 0.299 * r + 0.587 * g + 0.114 * b;
 
-    rBins[Math.min(bins - 1, Math.floor((r / 256) * bins))]++;
-    gBins[Math.min(bins - 1, Math.floor((g / 256) * bins))]++;
-    bBins[Math.min(bins - 1, Math.floor((b / 256) * bins))]++;
-    lBins[Math.min(bins - 1, Math.floor((l / 256) * bins))]++;
+    rBins[Math.min(bins - 1, (r * bins) >> 8)]++;
+    gBins[Math.min(bins - 1, (g * bins) >> 8)]++;
+    bBins[Math.min(bins - 1, (b * bins) >> 8)]++;
+    lBins[Math.min(bins - 1, (l * bins) >> 8)]++;
   }
 
-  const normalize = (arr: number[]) => {
-    const maxVal = Math.max(1, ...arr);
-    return arr.map((v) => Number((v / maxVal).toFixed(3)));
+  const normalize = (arr: Int32Array) => {
+    let maxVal = 1;
+    for (let i = 0; i < arr.length; i++) {
+      if (arr[i] > maxVal) maxVal = arr[i];
+    }
+    const out = new Array<number>(arr.length);
+    for (let i = 0; i < arr.length; i++) {
+      out[i] = Math.round((arr[i] / maxVal) * 1000) / 1000;
+    }
+    return out;
   };
 
   return {

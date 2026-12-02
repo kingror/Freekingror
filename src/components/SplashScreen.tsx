@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import splashOpticsUrl from '../assets/images/rorn_splash_optics_1795356430692.jpg';
 import {
   APP_DISPLAY_NAME,
@@ -20,6 +20,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ mediaCache, onComple
   const [progress, setProgress] = useState<number>(1);
   const [stageLabel, setStageLabel] = useState<string>('Preparing studio workspace...');
   const [exiting, setExiting] = useState<boolean>(false);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -44,14 +46,14 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ mediaCache, onComple
           if (!mounted) return;
           setExiting(true);
           exitTimer = setTimeout(() => {
-            if (mounted) onComplete(result);
+            if (mounted) onCompleteRef.current(result);
           }, SPLASH_EXIT_FADE_MS);
         });
       })
       .catch(() => {
         if (!mounted || controller.signal.aborted) return;
         setProgress(100);
-        onComplete({ ambientWavUrl: '', elapsedMs: 0, bytesRead: 0, filesLoaded: 0 });
+        onCompleteRef.current({ ambientWavUrl: '', elapsedMs: 0, bytesRead: 0, filesLoaded: 0 });
       });
 
     return () => {
@@ -60,7 +62,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ mediaCache, onComple
       if (rafId) cancelAnimationFrame(rafId);
       if (exitTimer) clearTimeout(exitTimer);
     };
-  }, [mediaCache, onComplete]);
+  }, [mediaCache]);
 
   return (
     <div

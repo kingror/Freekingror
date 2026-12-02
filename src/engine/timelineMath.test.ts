@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_AUDIO_CONFIG,
-  DEFAULT_BLUR_REGION,
   DEFAULT_CHROMA_KEY,
   DEFAULT_COLOR_GRADE,
   DEFAULT_TRANSFORM,
@@ -12,7 +11,6 @@ import {
   appendClipAtBack,
   applyClipFadeEdit,
   canDeleteTrack,
-  clampBlurRegion,
   clampClipFadeEdit,
   clampTrimEdit,
   clampWaveformVerticalZoom,
@@ -51,7 +49,6 @@ import {
   isWaveformPeakHot,
   moveClipToTrackAndTime,
   nudgeClipStart,
-  resizeBlurRegionFromHandle,
   rippleDeleteClip,
   solveCubicBezier,
   splitClipAtTime,
@@ -789,24 +786,6 @@ test('evaluateClipEffectiveTransform composes track and group composition keyfra
   assert.equal(composed.y, -0.1);
   assert.equal(composed.scale, 1);
   assert.equal(composed.opacity, 0.25);
-});
-
-test('blur region resize and clamping keep blurred screen area strictly inside normalized frame', () => {
-  const region = clampBlurRegion({ ...DEFAULT_BLUR_REGION, enabled: true });
-  assert.equal(region.x, 0.5);
-  assert.equal(region.width, 0.34);
-
-  const movedOut = resizeBlurRegionFromHandle(region, 'move', 2, -2);
-  assert.ok(movedOut.x <= 1 - movedOut.width * 0.5 + 1e-6);
-  assert.ok(movedOut.y >= movedOut.height * 0.5 - 1e-6);
-
-  const grownSE = resizeBlurRegionFromHandle(region, 'se', 0.1, 0.1);
-  assert.ok(grownSE.width > region.width);
-  assert.ok(grownSE.height > region.height);
-
-  const tinyNW = resizeBlurRegionFromHandle(region, 'nw', 5, 5);
-  assert.ok(tinyNW.width >= 0.06);
-  assert.ok(tinyNW.height >= 0.06);
 });
 
 test('computePinchZoomPxPerSec and classifyMultiFingerTapGesture handle mobile touch gestures', () => {

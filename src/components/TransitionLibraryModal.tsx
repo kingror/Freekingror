@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { GripVertical, Search, Sparkles, X } from 'lucide-react';
 import type { MediaAsset, TimelineClip, TransitionType } from '../types/editor';
 import type { TimelineClipSeam } from '../engine/timelineMath';
@@ -93,13 +93,20 @@ export const TransitionLibraryModal: React.FC<TransitionLibraryModalProps> = ({
     [category, query]
   );
 
+  const wasOpenRef = useRef(open);
+  const onDragChangeRef = useRef(onDragTransitionChange);
+  onDragChangeRef.current = onDragTransitionChange;
+  const onPreviewHoverRef = useRef(onPreviewTransitionHover);
+  onPreviewHoverRef.current = onPreviewTransitionHover;
+
   useEffect(() => {
-    if (!open) {
+    if (wasOpenRef.current && !open) {
       setIsDraggingCard(false);
-      onDragTransitionChange?.(false);
-      onPreviewTransitionHover?.(null);
+      onDragChangeRef.current?.(false);
+      onPreviewHoverRef.current?.(null);
     }
-  }, [open, onDragTransitionChange, onPreviewTransitionHover]);
+    wasOpenRef.current = open;
+  }, [open]);
 
   if (!open) return null;
 

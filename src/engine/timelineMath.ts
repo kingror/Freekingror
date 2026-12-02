@@ -3,7 +3,6 @@ import type {
   AudioConfig,
   AudioKeyframe,
   BezierCurvePoints,
-  BlurRegionConfig,
   ChromaKeyConfig,
   ClipGroup,
   ClipMaskShape,
@@ -1447,85 +1446,6 @@ export function computeFollowPlayheadScrollLeft(params: {
     return Math.round(clamp(playheadX - viewportWidth * 0.22, 0, maxScroll));
   }
   return Math.round(clamp(currentScrollLeft, 0, maxScroll));
-}
-
-export const DEFAULT_BLUR_REGION: BlurRegionConfig = {
-  enabled: false,
-  shape: 'rect',
-  blurType: 'gaussian',
-  x: 0.5,
-  y: 0.5,
-  width: 0.34,
-  height: 0.28,
-  intensity: 65,
-  feather: 24,
-};
-
-const VALID_BLUR_TYPES = new Set(['gaussian', 'mosaic', 'box', 'radial', 'motion', 'frosted']);
-
-export function clampBlurRegion(region: BlurRegionConfig): BlurRegionConfig {
-  const width = Number(clamp(region.width, 0.06, 0.98).toFixed(3));
-  const height = Number(clamp(region.height, 0.06, 0.98).toFixed(3));
-  const halfW = width * 0.5;
-  const halfH = height * 0.5;
-  const blurType =
-    region.blurType && VALID_BLUR_TYPES.has(region.blurType)
-      ? region.blurType
-      : 'gaussian';
-  return {
-    ...region,
-    blurType,
-    x: Number(clamp(region.x, halfW, 1 - halfW).toFixed(3)),
-    y: Number(clamp(region.y, halfH, 1 - halfH).toFixed(3)),
-    width,
-    height,
-    intensity: Math.round(clamp(region.intensity, 0, 100)),
-    feather: Math.round(clamp(region.feather, 0, 100)),
-  };
-}
-
-export type BlurRegionDragHandle = 'move' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
-
-export function resizeBlurRegionFromHandle(
-  orig: BlurRegionConfig,
-  handle: BlurRegionDragHandle,
-  dxNorm: number,
-  dyNorm: number
-): BlurRegionConfig {
-  if (handle === 'move') {
-    return clampBlurRegion({
-      ...orig,
-      x: orig.x + dxNorm,
-      y: orig.y + dyNorm,
-    });
-  }
-
-  let left = orig.x - orig.width * 0.5;
-  let right = orig.x + orig.width * 0.5;
-  let top = orig.y - orig.height * 0.5;
-  let bottom = orig.y + orig.height * 0.5;
-  const minSize = 0.06;
-
-  if (handle.includes('w')) {
-    left = clamp(left + dxNorm, 0, right - minSize);
-  }
-  if (handle.includes('e')) {
-    right = clamp(right + dxNorm, left + minSize, 1);
-  }
-  if (handle.includes('n')) {
-    top = clamp(top + dyNorm, 0, bottom - minSize);
-  }
-  if (handle.includes('s')) {
-    bottom = clamp(bottom + dyNorm, top + minSize, 1);
-  }
-
-  return clampBlurRegion({
-    ...orig,
-    x: (left + right) * 0.5,
-    y: (top + bottom) * 0.5,
-    width: right - left,
-    height: bottom - top,
-  });
 }
 
 export function computePinchZoomPxPerSec(

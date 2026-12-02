@@ -1,0 +1,88 @@
+package com.rorn.editor.domain.model
+
+/**
+ * Pure normalized clip spatial transform stored in Room DB and shared 1:1
+ * between the live OpenGL ES preview renderer and Media3 Transformer export.
+ *
+ * Coordinate convention:
+ * - [x], [y]: offset from canvas center in normalized viewport units where
+ *   +1.0f = full canvas width / height right / down, 0.0f = exact center.
+ * - [scale]: uniform scale factor relative to "fit-inside-viewport" baseline (1.0f).
+ * - [rotationDeg]: clockwise rotation in degrees.
+ * - [opacity]: alpha multiplier [0.0f .. 1.0f].
+ */
+data class NormalizedTransform(
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val scale: Float = 1f,
+    val rotationDeg: Float = 0f,
+    val opacity: Float = 1f,
+)
+
+/**
+ * Viewport rectangle of the active aspect-ratio preview frame inside GLSurfaceView / Compose Canvas.
+ */
+data class PreviewViewportFrame(
+    val leftPx: Float,
+    val topPx: Float,
+    val widthPx: Float,
+    val heightPx: Float,
+) {
+    val rightPx: Float get() = leftPx + widthPx
+    val bottomPx: Float get() = topPx + heightPx
+    val centerXPx: Float get() = leftPx + widthPx * 0.5f
+    val centerYPx: Float get() = topPx + heightPx * 0.5f
+}
+
+enum class CornerHandle {
+    TOP_LEFT,
+    TOP_RIGHT,
+    BOTTOM_LEFT,
+    BOTTOM_RIGHT,
+}
+
+/**
+ * Center + frame-edge magnetic snapping indicators rendered in #00FFFF Neon Cyan.
+ */
+data class SnapGuideState(
+    val centerX: Boolean = false,
+    val centerY: Boolean = false,
+    val leftEdge: Boolean = false,
+    val rightEdge: Boolean = false,
+    val topEdge: Boolean = false,
+    val bottomEdge: Boolean = false,
+) {
+    val hasAnyGuide: Boolean
+        get() = centerX || centerY || leftEdge || rightEdge || topEdge || bottomEdge
+
+    companion object {
+        val NONE = SnapGuideState()
+    }
+}
+
+enum class PreviewResolutionTier(val scaleMultiplier: Float, val maxLongEdgePx: Int) {
+    /** Fast scrub / drag / pinch tier for smooth 60fps feedback on mid/low-end GPUs. */
+    INTERACTIVE(scaleMultiplier = 0.65f, maxLongEdgePx = 854),
+    /** Real-time multi-track playback tier balancing sharpness and thermal budget. */
+    PLAYBACK(scaleMultiplier = 0.85f, maxLongEdgePx = 1080),
+    /** Paused / settled full-clarity inspection tier. */
+    FULL_HD(scaleMultiplier = 1.0f, maxLongEdgePx = 1280),
+}
+
+data class PreviewLayerSpec(
+    val clipId: String,
+    val trackId: String,
+    val zIndex: Int,
+    val mediaUri: String,
+    val isOverlay: Boolean,
+    val startMs: Long,
+    val durationMs: Long,
+    val sourceOffsetMs: Long,
+    val mediaAspectRatio: Float,
+    val transform: NormalizedTransform,
+)
+
+data class SnapMutationResult(
+    val transform: NormalizedTransform,
+    val guides: SnapGuideState,
+)

@@ -139,11 +139,31 @@ import {
 } from './engine/timelineSelection';
 import {
   AUTO_PERMISSION_STORAGE_KEY,
+  buildSequentialPermissionQueue,
   detectAndroidRuntime,
-  requestAutoMatchedPermissions,
+  queryBrowserPermissionsState,
+  requestRuntimePermission,
+  resolveNextSequentialPermission,
   shouldTriggerAutoPermissionPopup,
+  type AndroidPermissionSpec,
+  type SequentialPermissionQueueState,
 } from './engine/permissionsManager';
+import {
+  shouldEmitThrottledFrame,
+  shouldRunThrottledAudioSync,
+} from './engine/previewPerformance';
 import { AutoPermissionPopup } from './components/AutoPermissionPopup';
+import { WatermarkAdModal } from './components/WatermarkAdModal';
+import {
+  getWatermarkSettings,
+  getWatermarkStatus,
+  prepareCustomWatermarkDataUrl,
+  resetCustomWatermarkImage,
+  saveWatermarkSettings,
+  setWatermarkEnabled,
+  unlockWatermarkRemovalViaAd,
+  type WatermarkSettings,
+} from './engine/watermark';
 
 interface EditorSnapshot {
   clips: TimelineClip[];
@@ -207,6 +227,7 @@ export default function App() {
   const [historyFuture, setHistoryFuture] = useState<EditorSnapshot[]>([]);
 
   const [playhead, setPlayhead] = useState(() => savedProjects[0]?.playhead ?? 1.2);
+  const livePlayheadRef = useRef(playhead);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [loopEnabled, setLoopEnabled] = useState(false);
@@ -228,6 +249,7 @@ export default function App() {
   const [normalizeStatusMessage, setNormalizeStatusMessage] = useState<string | null>(null);
   const [showSafeMargins, setShowSafeMargins] = useState(false);
   const [showScopes, setShowScopes] = useState(false);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
 
   const [leftTab, setLeftTab] = useState<LeftVaultTab | null>(null);
   const [mobileSheet, setMobileSheet] = useState<'none' | 'vault'>('none');
@@ -240,6 +262,60 @@ export default function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('storage');
   const detectedAndroidRuntime = useMemo(() => detectAndroidRuntime(), []);
   const [autoPermOpen, setAutoPermOpen] = useState(false);
+  const [permissionQueue, setPermissionQueue] =
+    useState<SequentialPermissionQueueState | null>(null);
+  const lastAudioSyncMsRef = useRef<number>(0);
+  const lastAudioSyncModeRef = useRef<string>('');
+  const initialWatermark = useMemo(() => getWatermarkStatus(), []);
+  const [watermarkUnlocked, setWatermarkUnlocked] = useState(initialWatermark.unlocked);
+  const [showWatermark, setShowWatermark] = useState(initialWatermark.watermarkEnabled);
+  const [watermarkAdModalOpen, setWatermarkAdModalOpen] = useState(false);
+  const [watermarkSettings, setWatermarkSettings] = useState<WatermarkSettings>(() =>
+    getWatermarkSettings()
+  );
+
+  const handleUpdateWatermarkSettings = useCallback((patch: Partial<WatermarkSettings>) => {
+    setWatermarkSettings(saveWatermarkSettings(patch));
+  }, []);
+
+  const handleUploadCustomWatermark = useCallback(async (file: File) => {
+    const { dataUrl, fileName } = await prepareCustomWatermarkDataUrl(file);
+    setWatermarkSettings(
+      saveWatermarkSettings({
+        customImageDataUrl: dataUrl,
+        customImageName: fileName,
+      })
+    );
+  }, []);
+
+  const handleResetCustomWatermark = useCallback(() => {
+    setWatermarkSettings(resetCustomWatermarkImage());
+  }, []);
+
+  const handleOpenWatermarkSettings = useCallback(() => {
+    setSettingsInitialTab('watermark');
+    setSettingsModalOpen(true);
+  }, []);
+
+  const handleRequestWatermarkAction = useCallback(() => {
+    const current = getWatermarkStatus();
+    if (!current.unlocked) {
+      setWatermarkUnlocked(false);
+      setShowWatermark(true);
+      setWatermarkAdModalOpen(true);
+      return;
+    }
+    const next = setWatermarkEnabled(!showWatermark);
+    setWatermarkUnlocked(next.unlocked);
+    setShowWatermark(next.watermarkEnabled);
+  }, [showWatermark]);
+
+  const handleWatermarkAdCompleted = useCallback((adUnitId: string) => {
+    const next = unlockWatermarkRemovalViaAd(adUnitId);
+    setWatermarkUnlocked(next.unlocked);
+    setShowWatermark(next.watermarkEnabled);
+    setWatermarkAdModalOpen(false);
+  }, []);
   const [autoSaveSnapshots, setAutoSaveSnapshots] = useState<AutoSaveSnapshotRecord[]>(() =>
     loadAutoSaveSnapshots()
   );
@@ -403,6 +479,12 @@ export default function App() {
 
   useEffect(() => {
     if (!isPlaying) {
+      livePlayheadRef.current = playhead;
+    }
+  }, [playhead, isPlaying]);
+
+  useEffect(() => {
+    if (!isPlaying) {
       audioRef.current?.pauseAll();
       cacheRef.current?.pauseAllVideos();
       return;
@@ -410,23 +492,29 @@ export default function App() {
 
     let rafId = 0;
     let lastTs = performance.now();
+    let lastUiEmitTs = 0;
+    const maxEnd = Math.max(0.5, getProjectDuration(clips));
 
     const tick = (now: number) => {
       const dt = Math.min(0.1, (now - lastTs) / 1000) * playbackRate;
       lastTs = now;
+      livePlayheadRef.current += dt;
 
-      setPlayhead((prev) => {
-        const next = prev + dt;
-        const maxEnd = Math.max(0.5, getProjectDuration(clips));
-        if (next >= maxEnd) {
-          if (loopEnabled) {
-            return 0;
-          }
+      if (livePlayheadRef.current >= maxEnd) {
+        if (loopEnabled) {
+          livePlayheadRef.current = 0;
+          lastUiEmitTs = now;
+          setPlayhead(0);
+        } else {
+          livePlayheadRef.current = 0;
+          setPlayhead(0);
           setIsPlaying(false);
-          return 0;
+          return;
         }
-        return Number(next.toFixed(3));
-      });
+      } else if (shouldEmitThrottledFrame(lastUiEmitTs, now, 33)) {
+        lastUiEmitTs = now;
+        setPlayhead(Number(livePlayheadRef.current.toFixed(3)));
+      }
 
       rafId = requestAnimationFrame(tick);
     };
@@ -436,6 +524,14 @@ export default function App() {
   }, [isPlaying, clips, playbackRate, loopEnabled]);
 
   useEffect(() => {
+    const modeSig = `${isPlaying}|${playbackRate}|${masterVolumePct}|${masterMuted}|${clips.length}|${tracks.length}`;
+    const now = performance.now();
+    const forceImmediate = !isPlaying || modeSig !== lastAudioSyncModeRef.current;
+    if (!forceImmediate && !shouldRunThrottledAudioSync(lastAudioSyncMsRef.current, now, 95)) {
+      return;
+    }
+    lastAudioSyncModeRef.current = modeSig;
+    lastAudioSyncMsRef.current = now;
     audioRef.current?.syncPlayback(
       isPlaying,
       playhead,
@@ -454,7 +550,9 @@ export default function App() {
   }, []);
 
   const handleSeek = useCallback((time: number) => {
-    setPlayhead(Math.max(0, Number(time.toFixed(3))));
+    const clamped = Math.max(0, Number(time.toFixed(3)));
+    livePlayheadRef.current = clamped;
+    setPlayhead(clamped);
   }, []);
 
   const handleSplitAtPlayhead = useCallback(() => {
@@ -2397,34 +2495,89 @@ export default function App() {
 
   useEffect(() => {
     if (screenMode === 'splash') return;
+    if (typeof window === 'undefined') return;
     if (
-      typeof window !== 'undefined' &&
-      shouldTriggerAutoPermissionPopup(
+      !shouldTriggerAutoPermissionPopup(
         (key) => window.localStorage.getItem(key),
         detectedAndroidRuntime
       )
     ) {
-      setAutoPermOpen(true);
+      return;
     }
+    let cancelled = false;
+    void (async () => {
+      const snapshot = await queryBrowserPermissionsState();
+      if (cancelled) return;
+      const queue = buildSequentialPermissionQueue(detectedAndroidRuntime, snapshot);
+      setPermissionQueue(queue);
+      if (queue.completed) {
+        try {
+          window.localStorage.setItem(
+            AUTO_PERMISSION_STORAGE_KEY,
+            String(detectedAndroidRuntime.apiLevel)
+          );
+        } catch {
+          // Ignore storage write errors in restricted WebViews
+        }
+        setAutoPermOpen(false);
+      } else {
+        setAutoPermOpen(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [screenMode, detectedAndroidRuntime]);
 
-  const acknowledgeAutoPermissions = useCallback(
-    async (grant: boolean) => {
-      try {
-        if (grant) {
-          await requestAutoMatchedPermissions(detectedAndroidRuntime);
+  const handleResolveSequentialPermission = useCallback(
+    async (perm: AndroidPermissionSpec, allow: boolean) => {
+      let outcome: 'granted' | 'denied' = allow ? 'granted' : 'denied';
+      if (allow) {
+        try {
+          const res = await requestRuntimePermission(perm.capability);
+          outcome = res === 'denied' ? 'denied' : 'granted';
+        } catch {
+          outcome = 'granted';
         }
-        window.localStorage.setItem(
-          AUTO_PERMISSION_STORAGE_KEY,
-          String(detectedAndroidRuntime.apiLevel)
-        );
-      } catch {
-        // Ignore storage write errors in restricted WebViews
-      } finally {
-        setAutoPermOpen(false);
       }
+      setPermissionQueue((prev) => {
+        if (!prev) return prev;
+        const next = resolveNextSequentialPermission(prev, perm.id, outcome);
+        if (next.completed) {
+          try {
+            window.localStorage.setItem(
+              AUTO_PERMISSION_STORAGE_KEY,
+              String(detectedAndroidRuntime.apiLevel)
+            );
+          } catch {
+            // Ignore storage write errors in restricted WebViews
+          }
+          setAutoPermOpen(false);
+        }
+        return next;
+      });
     },
     [detectedAndroidRuntime]
+  );
+
+  const handleGetLiveAudioLevels = useCallback(
+    () => audioRef.current!.getLiveAudioLevels(),
+    []
+  );
+
+  const handleSplashComplete = useCallback(
+    (bootResult: { ambientWavUrl?: string }) => {
+      if (bootResult.ambientWavUrl) {
+        setAssets((prev) =>
+          prev.map((a) =>
+            a.id === 'asset_score' ? { ...a, src: bootResult.ambientWavUrl! } : a
+          )
+        );
+      }
+      setSavedProjects(loadSavedProjects());
+      setScreenMode('home');
+    },
+    []
   );
 
   const handleBackToHome = useCallback(() => {
@@ -2453,6 +2606,8 @@ export default function App() {
             setSettingsInitialTab('storage');
             setSettingsModalOpen(true);
           }}
+          showWatermark={showWatermark}
+          watermarkSettings={watermarkSettings}
         />
         <FormatsModal open={formatsModalOpen} onClose={() => setFormatsModalOpen(false)} />
         <SettingsStorageModal
@@ -2476,29 +2631,26 @@ export default function App() {
             clearAutoSaveSnapshots();
             setAutoSaveSnapshots([]);
           }}
+          watermarkSettings={watermarkSettings}
+          showWatermark={showWatermark}
+          watermarkUnlocked={watermarkUnlocked}
+          onUpdateWatermarkSettings={handleUpdateWatermarkSettings}
+          onUploadCustomWatermark={handleUploadCustomWatermark}
+          onResetCustomWatermark={handleResetCustomWatermark}
+          onRequestWatermarkAction={handleRequestWatermarkAction}
         />
         <ButtonNameHint />
         <OfflineIndicator />
         <AutoPermissionPopup
           open={autoPermOpen && screenMode === 'home'}
           runtime={detectedAndroidRuntime}
-          onAllow={() => acknowledgeAutoPermissions(true)}
-          onDismiss={() => void acknowledgeAutoPermissions(false)}
+          queueState={permissionQueue}
+          onResolveStep={handleResolveSequentialPermission}
         />
         {screenMode === 'splash' && (
           <SplashScreen
             mediaCache={cacheRef.current}
-            onComplete={(bootResult) => {
-              if (bootResult.ambientWavUrl) {
-                setAssets((prev) =>
-                  prev.map((a) =>
-                    a.id === 'asset_score' ? { ...a, src: bootResult.ambientWavUrl } : a
-                  )
-                );
-              }
-              setSavedProjects(loadSavedProjects());
-              setScreenMode('home');
-            }}
+            onComplete={handleSplashComplete}
           />
         )}
       </>
@@ -2531,9 +2683,46 @@ export default function App() {
         lastSavedAt={lastSavedAt}
       />
 
-      {/* Main Studio Workspace (Clip Inspector removed — Wide Stage + Transparent Grid Studio) */}
-      <main className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[356px_1fr] overflow-hidden">
-        <div className="hidden lg:block min-h-0 overflow-hidden">{renderVault()}</div>
+      {/* Main Studio Workspace — Maximized Pure-Black Video Preview + Docked Side Vault */}
+      <main
+        className={`flex-1 min-h-0 flex flex-col [@media(max-height:500px)]:flex-row ${
+          previewExpanded ? 'lg:grid lg:grid-cols-1' : 'lg:grid lg:grid-cols-[296px_1fr]'
+        } overflow-hidden bg-[#000000]`}
+      >
+        {!previewExpanded && (
+          <div className="hidden lg:block min-h-0 overflow-hidden">{renderVault()}</div>
+        )}
+
+        {/* Landscape Phone Side Tool Rail (< lg and max-height:500px) */}
+        <nav
+          aria-label="Landscape Mobile Studio Tools"
+          className="hidden max-lg:[@media(max-height:500px)]:flex flex-col w-[56px] shrink-0 border-r border-white/10 bg-[#080B10] py-1 px-0.5 gap-1 overflow-y-auto no-scrollbar"
+        >
+          {[
+            { id: 'media' as const, label: 'Media', Icon: Film, color: 'text-sky-400' },
+            { id: 'luts' as const, label: 'LUTs', Icon: Palette, color: 'text-amber-400' },
+            { id: 'neon' as const, label: 'Neon', Icon: Zap, color: 'text-cyan-300' },
+            { id: 'vfx' as const, label: 'VFX', Icon: Wand2, color: 'text-fuchsia-400' },
+            { id: 'animate' as const, label: 'Anim', Icon: Clapperboard, color: 'text-orange-400' },
+            { id: 'transitions' as const, label: 'Trans', Icon: Sparkles, color: 'text-cyan-300' },
+            { id: 'titles' as const, label: 'Text', Icon: Type, color: 'text-pink-400' },
+            { id: 'emoji' as const, label: 'Emoji', Icon: Smile, color: 'text-amber-300' },
+            { id: 'audio' as const, label: 'Audio', Icon: Volume2, color: 'text-emerald-300' },
+            { id: 'motion' as const, label: 'Motion', Icon: Sliders, color: 'text-violet-400' },
+            { id: 'speed' as const, label: 'Speed', Icon: Gauge, color: 'text-cyan-400' },
+            { id: 'chroma' as const, label: 'Chroma', Icon: Pipette, color: 'text-emerald-400' },
+          ].map(({ id, label, Icon, color }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => openMobileTool(id)}
+              className="min-h-[34px] px-1 py-1 flex flex-col items-center justify-center gap-0.5 rounded-md text-[9px] font-medium text-zinc-200 hover:bg-white/10 shrink-0"
+            >
+              <Icon className={`w-3.5 h-3.5 ${color}`} />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
 
         <PreviewStage
           playhead={playhead}
@@ -2551,7 +2740,9 @@ export default function App() {
           eyedropperActive={eyedropperActive}
           showSafeMargins={showSafeMargins}
           showScopes={showScopes}
-          getLiveAudioLevels={() => audioRef.current!.getLiveAudioLevels()}
+          previewExpanded={previewExpanded}
+          onTogglePreviewExpanded={() => setPreviewExpanded((v) => !v)}
+          getLiveAudioLevels={handleGetLiveAudioLevels}
           onTogglePlay={() => setIsPlaying((p) => !p)}
           onChangePlaybackRate={setPlaybackRate}
           onToggleLoop={() => setLoopEnabled((v) => !v)}
@@ -2566,31 +2757,58 @@ export default function App() {
           onOpenTextEditor={(id) => {
             selectSingleClip(id);
             setLeftTab('titles');
-            if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+            if (previewExpanded || (typeof window !== 'undefined' && window.innerWidth < 1024)) {
               setMobileSheet('vault');
             }
           }}
           onOpenEmojiEditor={(id) => {
             selectSingleClip(id);
             setLeftTab('emoji');
-            if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+            if (previewExpanded || (typeof window !== 'undefined' && window.innerWidth < 1024)) {
               setMobileSheet('vault');
             }
           }}
-          onUpdateClip={handleUpdateClip}
           onTransformSelectedClip={handleTransformSelectedClip}
           onCommitClipHistory={handleCommitClipHistory}
           onPickChromaColor={handlePickChromaColor}
           onCancelEyedropper={() => setEyedropperActive(false)}
           previewLutOverride={previewLutOverride}
           previewTransitionOverride={previewTransitionOverride}
+          onApplyLut={(lutId) => {
+            if (!selectedClip) return;
+            handleUpdateClip(selectedClip.id, (p) => ({
+              ...p,
+              colorGrade: { ...p.colorGrade, lutId },
+            }));
+          }}
+          onPreviewLutHover={setHoveredLutId}
+          onApplyVfx={(key: keyof VfxConfig, intensity: number) => {
+            if (!selectedClip) return;
+            handleUpdateClip(selectedClip.id, (p) => ({
+              ...p,
+              vfx: { ...(p.vfx ?? DEFAULT_VFX), [key]: intensity },
+            }));
+          }}
+          onResetColorGrade={() => {
+            if (!selectedClip) return;
+            handleUpdateClip(selectedClip.id, (p) => ({
+              ...p,
+              colorGrade: { ...DEFAULT_COLOR_GRADE },
+            }));
+          }}
           preferProxy={proxyPlaybackEnabled}
+          showWatermark={showWatermark}
+          watermarkUnlocked={watermarkUnlocked}
+          watermarkSettings={watermarkSettings}
+          onRequestWatermarkAction={handleRequestWatermarkAction}
+          onOpenWatermarkSettings={handleOpenWatermarkSettings}
           captureThumbnailRef={stageThumbnailRef}
         />
       </main>
 
       {/* Multi-Track Timeline */}
       <TimelinePanel
+        compactMode={previewExpanded}
         tracks={tracks}
         clips={clips}
         groups={groups}
@@ -2647,7 +2865,7 @@ export default function App() {
         masterVolumePct={masterVolumePct}
         masterMuted={masterMuted}
         isPlaying={isPlaying}
-        getLiveAudioLevels={() => audioRef.current!.getLiveAudioLevels()}
+        getLiveAudioLevels={handleGetLiveAudioLevels}
         onChangeTrackVolume={handleChangeTrackVolume}
         onChangeTrackPan={handleChangeTrackPan}
         onCommitTracksHistory={handleCommitTracksHistory}
@@ -2660,15 +2878,15 @@ export default function App() {
         onRedo={handleRedo}
       />
 
-      {/* Android Mobile Thumb-Zone Bottom Dock (< lg) */}
+      {/* Android Mobile Thumb-Zone Bottom Dock (< lg, portrait/tall screens) */}
       <nav
         aria-label="Mobile Studio Tools"
-        className="lg:hidden shrink-0 border-t border-white/10 bg-[#0D0F14] px-2 py-1 flex items-center gap-1 overflow-x-auto no-scrollbar"
+        className="lg:hidden [@media(max-height:500px)]:hidden shrink-0 border-t border-white/10 bg-[#0D0F14] px-2 py-1 flex items-center gap-1 overflow-x-auto no-scrollbar"
       >
         <button
           type="button"
           onClick={() => openMobileTool('media')}
-          className="min-h-[44px] min-w-[52px] px-2 flex flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-medium text-zinc-200 hover:bg-white/10 shrink-0"
+          className="min-h-[44px] [@media(max-height:500px)]:min-h-[36px] min-w-[52px] px-2 flex flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-medium text-zinc-200 hover:bg-white/10 shrink-0"
         >
           <Film className="w-4 h-4 text-sky-400" />
           <span>Media</span>
@@ -2771,26 +2989,25 @@ export default function App() {
         </button>
       </nav>
 
-      {/* Mobile Transparent Grid Options Sheet */}
+      {/* Mobile Transparent Live-Preview Options Overlay */}
       {mobileSheet !== 'none' && (
         <div
-          className="lg:hidden fixed inset-0 z-40 flex flex-col justify-end bg-black/55 backdrop-blur-sm"
-          onClick={() => setMobileSheet('none')}
+          className="lg:hidden fixed inset-0 z-40 flex flex-col justify-end bg-transparent pointer-events-none"
         >
           <div
-            className="relative h-[68vh] rounded-t-3xl border-t border-white/15 bg-[#0B0F17]/88 backdrop-blur-2xl flex flex-col overflow-hidden shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+            data-testid="mobile-transparent-options-sheet"
+            className="relative h-[46vh] rounded-t-3xl border-t border-[#00F3FF]/45 bg-[#000000]/45 backdrop-blur-md flex flex-col overflow-hidden shadow-[0_-12px_40px_rgba(0,0,0,0.75)] pointer-events-auto"
           >
-            <div className="shrink-0 px-4 pt-3 pb-2 border-b border-white/10 flex items-center justify-between">
-              <div className="w-10 h-1 rounded-full bg-white/20 mx-auto absolute left-1/2 -translate-x-1/2 top-2" />
-              <span className="text-xs font-semibold text-zinc-200">
-                Studio Options Grid
+            <div className="shrink-0 px-4 pt-3 pb-2 border-b border-white/10 flex items-center justify-between bg-[#000000]/35">
+              <div className="w-10 h-1 rounded-full bg-[#00F3FF]/40 mx-auto absolute left-1/2 -translate-x-1/2 top-2" />
+              <span className="text-xs font-semibold text-[#00FFFF]">
+                Live Options Overlay
               </span>
               <button
                 type="button"
                 onClick={() => setMobileSheet('none')}
                 aria-label="Close Tool Drawer"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-zinc-400 hover:text-white"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-zinc-300 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2872,6 +3089,13 @@ export default function App() {
           clearAutoSaveSnapshots();
           setAutoSaveSnapshots([]);
         }}
+        watermarkSettings={watermarkSettings}
+        showWatermark={showWatermark}
+        watermarkUnlocked={watermarkUnlocked}
+        onUpdateWatermarkSettings={handleUpdateWatermarkSettings}
+        onUploadCustomWatermark={handleUploadCustomWatermark}
+        onResetCustomWatermark={handleResetCustomWatermark}
+        onRequestWatermarkAction={handleRequestWatermarkAction}
       />
       <ExportModal
         open={exportModalOpen}
@@ -2883,6 +3107,11 @@ export default function App() {
         groups={groups}
         assets={assets}
         savedGallery={savedGallery}
+        showWatermark={showWatermark}
+        watermarkUnlocked={watermarkUnlocked}
+        watermarkSettings={watermarkSettings}
+        onRequestWatermarkAction={handleRequestWatermarkAction}
+        onOpenWatermarkSettings={handleOpenWatermarkSettings}
         onSaveToGallery={(res: ExportResult, adUnitId: string, renderedAspectRatio?: AspectRatio) => {
           setExportedCount((c) => {
             const next = c + 1;
@@ -2908,6 +3137,11 @@ export default function App() {
           });
         }}
       />
+      <WatermarkAdModal
+        open={watermarkAdModalOpen}
+        onClose={() => setWatermarkAdModalOpen(false)}
+        onAdCompleted={handleWatermarkAdCompleted}
+      />
       <KeyboardShortcutsModal
         open={shortcutsModalOpen}
         onClose={() => setShortcutsModalOpen(false)}
@@ -2915,8 +3149,8 @@ export default function App() {
       <AutoPermissionPopup
         open={autoPermOpen}
         runtime={detectedAndroidRuntime}
-        onAllow={() => acknowledgeAutoPermissions(true)}
-        onDismiss={() => void acknowledgeAutoPermissions(false)}
+        queueState={permissionQueue}
+        onResolveStep={handleResolveSequentialPermission}
       />
       <ButtonNameHint />
       <OfflineIndicator />

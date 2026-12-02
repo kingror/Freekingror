@@ -5,7 +5,6 @@ import {
   Clapperboard,
   Cpu,
   Diamond,
-  Droplets,
   Feather,
   Film,
   FlipHorizontal,
@@ -35,7 +34,6 @@ import {
 import type {
   BezierCurvePoints,
   BlendMode,
-  BlurType,
   ClipGroup,
   ClipMaskShape,
   ClipTransform,
@@ -77,7 +75,6 @@ import {
 import { LUFS_PRESETS } from '../engine/audioNormalizer';
 import {
   BEZIER_EASING_PRESETS,
-  DEFAULT_BLUR_REGION,
   DEFAULT_COLOR_GRADE,
   DEFAULT_TRANSFORM,
   DEFAULT_VFX,
@@ -87,7 +84,6 @@ import {
   getPresetBezierPoints,
   type PipPresetId,
 } from '../engine/timelineMath';
-import { BLUR_TYPE_OPTIONS, resolveBlurType } from '../engine/blurEngine';
 import {
   DEFAULT_NEON_CONFIG,
   NEON_COLOR_PALETTE,
@@ -406,11 +402,24 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
   });
 
   useEffect(() => {
-    if (groups.length > 0 && !compTargetKey.startsWith('group:')) {
+    const isValidGroup =
+      compTargetKey.startsWith('group:') &&
+      groups.some((g) => `group:${g.id}` === compTargetKey);
+    const isValidTrack =
+      compTargetKey.startsWith('track:') &&
+      tracks.some((t) => t.type !== 'audio' && `track:${t.id}` === compTargetKey);
+
+    if (isValidGroup || isValidTrack) return;
+
+    if (groups.length > 0) {
       setCompTargetKey(`group:${groups[0].id}`);
-    } else if (!compTargetKey) {
+    } else {
       const firstVisual = tracks.find((t) => t.type !== 'audio');
-      if (firstVisual) setCompTargetKey(`track:${firstVisual.id}`);
+      if (firstVisual) {
+        setCompTargetKey(`track:${firstVisual.id}`);
+      } else if (compTargetKey !== '') {
+        setCompTargetKey('');
+      }
     }
   }, [groups, tracks, compTargetKey]);
 
@@ -1004,13 +1013,13 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
   return (
     <aside
       data-testid="studio-options-panel"
-      className="flex flex-col h-full bg-[#0B0E16]/55 backdrop-blur-xl border-r border-white/10 min-h-0"
+      className="flex flex-col h-full bg-[#000000]/42 backdrop-blur-md border-r border-[#00F3FF]/25 min-h-0"
       aria-label="Studio Options Grid"
     >
       {/* Focused Single-Option Header (hides all other options when an option is selected) */}
       <div
         data-testid={activeTabMeta ? 'focused-option-header' : 'options-hub-header'}
-        className="shrink-0 border-b border-white/10 px-3 py-2 bg-white/[0.03] backdrop-blur-md flex items-center justify-between gap-2"
+        className="shrink-0 border-b border-white/10 px-3 py-2 bg-[#000000]/35 backdrop-blur-sm flex items-center justify-between gap-2"
       >
         {activeTabMeta ? (
           <div className="flex items-center gap-2 min-w-0">
@@ -1308,8 +1317,8 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
                   onClick={() => setLutCat(cat)}
                   className={`px-2 py-1 rounded-md text-[10px] font-medium shrink-0 border ${
                     lutCat === cat
-                      ? 'border-amber-400 bg-amber-500 text-zinc-950 font-semibold'
-                      : 'border-white/10 bg-white/[0.04] text-zinc-300 hover:bg-white/[0.1]'
+                      ? 'border-[#00FFFF] bg-[#00FFFF]/20 text-[#00FFFF] font-semibold'
+                      : 'border-white/10 bg-[#000000]/35 text-zinc-300 hover:bg-white/[0.1]'
                   }`}
                 >
                   {cat}
@@ -1332,10 +1341,10 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
                     onMouseEnter={() => onPreviewLutHover?.(lut.id)}
                     onMouseLeave={() => onPreviewLutHover?.(null)}
                     onClick={() => onApplyLut(lut.id)}
-                    className={`text-left rounded-xl border p-1.5 flex flex-col gap-1.5 backdrop-blur-md transition-all disabled:opacity-40 ${
+                    className={`text-left rounded-xl border p-1.5 flex flex-col gap-1.5 backdrop-blur-sm transition-all disabled:opacity-40 ${
                       isSelected
-                        ? 'border-amber-400 bg-amber-500/18 shadow-sm'
-                        : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.1] hover:border-white/25'
+                        ? 'border-[#00FFFF] bg-[#00FFFF]/15 shadow-[0_0_12px_rgba(0,255,255,0.28)]'
+                        : 'border-white/10 bg-[#000000]/35 hover:bg-white/[0.09] hover:border-[#00F3FF]/50'
                     }`}
                   >
                     <div className="w-full aspect-video rounded-lg overflow-hidden bg-black relative border border-white/10">
@@ -1843,160 +1852,6 @@ export const MediaVaultPanel: React.FC<MediaVaultPanelProps> = ({
                   </span>
                 </div>
               )}
-            </div>
-
-            {/* Selective Region Blur Control Card (Synced with PreviewStage Blur Overlay) */}
-            <div
-              data-testid="vfx-region-blur-card"
-              className="rounded-xl border border-cyan-400/25 bg-cyan-500/[0.06] backdrop-blur-md p-2.5 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0 flex items-center gap-1.5">
-                  <Droplets className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                  <div className="text-[11px] font-bold text-zinc-100">
-                    Selective Region Blur
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={!selectedClip || selectedClip.kind === 'audio'}
-                  onClick={() => {
-                    if (!selectedClip) return;
-                    onUpdateClip(selectedClip.id, (p) => ({
-                      ...p,
-                      blurRegion: p.blurRegion?.enabled
-                        ? { ...p.blurRegion, enabled: false }
-                        : { ...(p.blurRegion ?? DEFAULT_BLUR_REGION), enabled: true },
-                    }));
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-colors shrink-0 disabled:opacity-40 ${
-                    selectedClip?.blurRegion?.enabled
-                      ? 'bg-cyan-500 text-slate-950'
-                      : 'bg-white/10 text-zinc-200 hover:bg-white/15'
-                  }`}
-                >
-                  {selectedClip?.blurRegion?.enabled ? 'Active' : 'Enable'}
-                </button>
-              </div>
-              {selectedClip?.blurRegion?.enabled && (
-                <div className="space-y-2">
-                  <div>
-                    <div className="flex items-center justify-between text-[10px] text-zinc-300 mb-1">
-                      <span>Blur Type</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateClip(selectedClip.id, (p) => ({
-                            ...p,
-                            blurRegion: {
-                              ...(p.blurRegion ?? DEFAULT_BLUR_REGION),
-                              enabled: true,
-                              shape:
-                                p.blurRegion?.shape === 'ellipse' ? 'rect' : 'ellipse',
-                            },
-                          }))
-                        }
-                        className="px-1.5 py-0.5 rounded bg-black/40 border border-white/15 text-[9.5px]"
-                      >
-                        Shape: {selectedClip.blurRegion.shape === 'ellipse' ? 'Oval' : 'Rect'}
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      {BLUR_TYPE_OPTIONS.map((opt) => {
-                        const active = resolveBlurType(selectedClip.blurRegion?.blurType) === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            title={opt.description}
-                            data-testid={`vfx-blur-type-${opt.id}`}
-                            onClick={() =>
-                              onUpdateClip(selectedClip.id, (p) => ({
-                                ...p,
-                                blurRegion: {
-                                  ...(p.blurRegion ?? DEFAULT_BLUR_REGION),
-                                  enabled: true,
-                                  blurType: opt.id as BlurType,
-                                },
-                              }))
-                            }
-                            className={`px-1.5 py-1 rounded text-[9.5px] font-medium border transition-colors ${
-                              active
-                                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 font-semibold'
-                                : 'border-white/10 bg-black/30 text-zinc-300 hover:bg-white/[0.08]'
-                            }`}
-                          >
-                            {opt.shortLabel}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between text-[10px] text-zinc-300 mb-0.5">
-                      <span>Strength</span>
-                      <span className="font-mono-tabular text-cyan-200">
-                        {selectedClip.blurRegion.intensity}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={selectedClip.blurRegion.intensity}
-                      aria-label="VFX Blur Strength"
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        onUpdateClip(selectedClip.id, (p) => ({
-                          ...p,
-                          blurRegion: {
-                            ...(p.blurRegion ?? DEFAULT_BLUR_REGION),
-                            enabled: true,
-                            intensity: val,
-                          },
-                        }));
-                      }}
-                      className="w-full studio-slider"
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between text-[10px] text-zinc-300 mb-0.5">
-                      <span>Feather</span>
-                      <span
-                        data-testid="vfx-blur-feather-value"
-                        className="font-mono-tabular text-cyan-200"
-                      >
-                        {selectedClip.blurRegion.feather}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      data-testid="vfx-blur-feather-slider"
-                      value={selectedClip.blurRegion.feather}
-                      aria-label="VFX Blur Feather"
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        onUpdateClip(selectedClip.id, (p) => ({
-                          ...p,
-                          blurRegion: {
-                            ...(p.blurRegion ?? DEFAULT_BLUR_REGION),
-                            enabled: true,
-                            feather: val,
-                          },
-                        }));
-                      }}
-                      className="w-full studio-slider"
-                    />
-                  </div>
-                </div>
-              )}
-              <p className="text-[9.5px] text-zinc-400">
-                Use the <strong className="text-cyan-300">Blur</strong> button on the preview stage to drag &amp; resize the outlined mask directly over the frame.
-              </p>
             </div>
 
             <div className="flex items-center justify-between">
