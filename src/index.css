@@ -2,9 +2,43 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
-  :root {
+  :root,
+  [data-rorn-theme='pure-black'] {
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --rorn-bg: #000000;
+    --rorn-surface: #070a10;
+    --rorn-card: #0b101b;
+    --rorn-header: rgba(0, 0, 0, 0.92);
+    --rorn-border: rgba(0, 243, 255, 0.28);
+    --rorn-accent: #00ffff;
+    --rorn-accent-blue: #00f3ff;
+    --rorn-text: #f3f4f6;
+    --rorn-text-muted: #94a3b8;
+  }
+
+  [data-rorn-theme='midnight-slate'] {
+    --rorn-bg: #0b1120;
+    --rorn-surface: #111b33;
+    --rorn-card: #16223f;
+    --rorn-header: rgba(15, 23, 42, 0.94);
+    --rorn-border: rgba(56, 189, 248, 0.34);
+    --rorn-accent: #67e8f9;
+    --rorn-accent-blue: #38bdf8;
+    --rorn-text: #f8fafc;
+    --rorn-text-muted: #cbd5e1;
+  }
+
+  [data-rorn-theme='high-contrast'] {
+    --rorn-bg: #000000;
+    --rorn-surface: #060910;
+    --rorn-card: #0e1624;
+    --rorn-header: #000000;
+    --rorn-border: rgba(0, 255, 255, 0.78);
+    --rorn-accent: #00ffff;
+    --rorn-accent-blue: #ffffff;
+    --rorn-text: #ffffff;
+    --rorn-text-muted: #e2e8f0;
   }
 
   html,
@@ -12,6 +46,8 @@
   #root {
     height: 100%;
     font-family: var(--font-sans);
+    background-color: var(--rorn-bg);
+    color: var(--rorn-text);
     overscroll-behavior: none;
   }
 }

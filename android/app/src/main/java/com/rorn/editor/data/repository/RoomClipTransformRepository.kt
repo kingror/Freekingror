@@ -4,11 +4,14 @@ import androidx.room.withTransaction
 import com.rorn.editor.data.local.ClipDao
 import com.rorn.editor.data.local.ClipEntity
 import com.rorn.editor.data.local.CrashRecoveryMarkerStore
+import com.rorn.editor.data.local.FrameSnapshotEntity
 import com.rorn.editor.data.local.MarkerDao
 import com.rorn.editor.data.local.ProjectMetaDao
 import com.rorn.editor.data.local.ProjectMetaEntity
 import com.rorn.editor.data.local.RornEditorDatabase
+import com.rorn.editor.data.local.SnapshotDao
 import com.rorn.editor.data.local.TimelineMarkerEntity
+import com.rorn.editor.domain.model.FrameSnapshot
 import com.rorn.editor.domain.model.NormalizedTransform
 import com.rorn.editor.domain.model.PreviewLayerSpec
 import com.rorn.editor.domain.model.ProjectEditorMetadata
@@ -35,10 +38,13 @@ class RoomClipTransformRepository(
 
     private val clipDao: ClipDao = database.clipDao()
     private val markerDao: MarkerDao = database.markerDao()
+    private val snapshotDao: SnapshotDao = database.snapshotDao()
     private val projectMetaDao: ProjectMetaDao = database.projectMetaDao()
 
     private val transientTransforms = ConcurrentHashMap<String, NormalizedTransform>()
     private val transientProjectLayers = ConcurrentHashMap<String, List<PreviewLayerSpec>>()
+    private val transientProjectMarkers = ConcurrentHashMap<String, List<TimelineMarker>>()
+    private val transientProjectSnapshots = ConcurrentHashMap<String, List<FrameSnapshot>>()
     private val transientRevision = MutableStateFlow(0L)
 
     override fun observeProjectLayers(projectId: String): Flow<List<PreviewLayerSpec>> {
@@ -53,8 +59,14 @@ class RoomClipTransformRepository(
     }
 
     override fun observeProjectMarkers(projectId: String): Flow<List<TimelineMarker>> {
-        return markerDao.observeByProject(projectId).map { entities ->
-            entities.map { it.toDomain() }
+        return markerDao.observeByProject(projectId).combine(transientRevision) { entities, _ ->
+            transientProjectMarkers[projectId] ?: entities.map { it.toDomain() }
+        }
+    }
+
+    override fun observeProjectSnapshots(projectId: String): Flow<List<FrameSnapshot>> {
+        return snapshotDao.observeByProject(projectId).combine(transientRevision) { entities, _ ->
+            transientProjectSnapshots[projectId] ?: entities.map { it.toDomain() }
         }
     }
 
@@ -74,6 +86,16 @@ class RoomClipTransformRepository(
         for (layer in layers) {
             transientTransforms.remove(layer.clipId)
         }
+        transientRevision.value = transientRevision.value + 1L
+    }
+
+    override fun updateProjectMarkersTransient(projectId: String, markers: List<TimelineMarker>) {
+        transientProjectMarkers[projectId] = markers
+        transientRevision.value = transientRevision.value + 1L
+    }
+
+    override fun updateProjectSnapshotsTransient(projectId: String, snapshots: List<FrameSnapshot>) {
+        transientProjectSnapshots[projectId] = snapshots
         transientRevision.value = transientRevision.value + 1L
     }
 
@@ -100,6 +122,8 @@ class RoomClipTransformRepository(
         projectId: String,
         layers: List<PreviewLayerSpec>,
         metadata: ProjectEditorMetadata,
+        markers: List<TimelineMarker>?,
+        snapshots: List<FrameSnapshot>?,
     ) {
         withContext(ioDispatcher) {
             database.withTransaction {
@@ -108,10 +132,24 @@ class RoomClipTransformRepository(
                     ClipEntity.fromDomain(projectId, layer.copy(transform = tf))
                 }
                 clipDao.replaceProjectClips(projectId, mergedLayers)
+                if (markers != null) {
+                    markerDao.replaceProjectMarkers(
+                        projectId = projectId,
+                        markers = markers.map { TimelineMarkerEntity.fromDomain(it) },
+                    )
+                }
+                if (snapshots != null) {
+                    snapshotDao.replaceProjectSnapshots(
+                        projectId = projectId,
+                        snapshots = snapshots.map { FrameSnapshotEntity.fromDomain(it) },
+                    )
+                }
                 projectMetaDao.upsert(ProjectMetaEntity.fromDomain(metadata))
             }
         }
         transientProjectLayers.remove(projectId)
+        transientProjectMarkers.remove(projectId)
+        transientProjectSnapshots.remove(projectId)
         for (layer in layers) {
             transientTransforms.remove(layer.clipId)
         }
@@ -119,6 +157,7 @@ class RoomClipTransformRepository(
     }
 
     override suspend fun upsertMarker(marker: TimelineMarker) {
+        transientProjectMarkers.remove(marker.projectId)
         withContext(ioDispatcher) {
             markerDao.upsert(TimelineMarkerEntity.fromDomain(marker))
         }

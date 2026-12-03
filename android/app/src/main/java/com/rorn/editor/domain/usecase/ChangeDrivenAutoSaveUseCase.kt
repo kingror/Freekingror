@@ -177,17 +177,28 @@ class ChangeDrivenAutoSaveUseCase(
      * Flushes any unsaved changes immediately onto [persistenceScope] / [ioDispatcher].
      * Safe to invoke from `Lifecycle.Event.ON_STOP` or `ViewModel.onCleared()`.
      */
-    fun flushOnLifecycleExit() {
+    fun flushOnLifecycleExit(releaseScopeAfterFlush: Boolean = false) {
         val shouldFlush = synchronized(stateLock) {
             debounceJob?.cancel()
             debounceJob = null
             activeUrgency = null
             hasUnsavedChangesLocked()
         }
-        if (!shouldFlush) return
+        if (!shouldFlush) {
+            if (releaseScopeAfterFlush) {
+                persistenceScope.cancel()
+            }
+            return
+        }
 
         persistenceScope.launch {
-            flushIfDirtyInternal()
+            try {
+                flushIfDirtyInternal()
+            } finally {
+                if (releaseScopeAfterFlush) {
+                    persistenceScope.cancel()
+                }
+            }
         }
     }
 
@@ -301,8 +312,6 @@ class ChangeDrivenAutoSaveUseCase(
     fun release() {
         debounceJob?.cancel()
         badgeResetJob?.cancel()
-        if (!hasUnsavedChanges()) {
-            persistenceScope.cancel()
-        }
+        flushOnLifecycleExit(releaseScopeAfterFlush = true)
     }
 }

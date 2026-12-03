@@ -1,9 +1,9 @@
 package com.rorn.editor.engine.gl
 
 import android.opengl.GLES20
+import com.rorn.editor.domain.model.StudioLutCurve
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -21,23 +21,46 @@ class ShaderProgramCache {
         val uMvpMatrixLoc: Int,
         val uTexMatrixLoc: Int,
         val uTextureLoc: Int,
+        val uImageTextureLoc: Int,
         val uLutTextureLoc: Int,
+        val uUseImageTexLoc: Int,
+        val uBypassGradeLoc: Int,
         val uOpacityLoc: Int,
         val uExposureLoc: Int,
         val uContrastLoc: Int,
         val uSaturationLoc: Int,
         val uLutIntensityLoc: Int,
+        val uWipeThresholdLoc: Int,
+        val uWipeAngleRadLoc: Int,
+        val uDipColorLoc: Int,
+        val uDipAmountLoc: Int,
+        val uGlitchAmountLoc: Int,
+        val uTransitionProgressLoc: Int,
     )
 
     private var oesGradeProgram: ProgramHandles? = null
     private val bakedLutTextures = HashMap<String, Int>(16)
+    @Volatile
+    private var lastCompileError: String? = null
 
     // Scratch array reused solely during initialization / release
     private val singleTexScratch = IntArray(1)
 
     fun initialize() {
         release()
-        val programId = compileAndLink(VERTEX_SHADER, FRAGMENT_OES_GRADE_SHADER)
+        lastCompileError = null
+
+        var programId = compileAndLink(VERTEX_SHADER, FRAGMENT_OES_GRADE_SHADER)
+        if (programId == 0) {
+            val primaryError = lastCompileError ?: "Primary color/LUT shader failed to compile."
+            programId = compileAndLink(VERTEX_SHADER, FRAGMENT_OES_FALLBACK_SHADER)
+            if (programId == 0) {
+                lastCompileError = "OpenGL preview shader unavailable on this GPU ($primaryError)."
+                return
+            }
+            lastCompileError = "GPU fallback preview active (LUT/FX simplified for stability)."
+        }
+
         oesGradeProgram = ProgramHandles(
             programId = programId,
             aPositionLoc = GLES20.glGetAttribLocation(programId, "aPosition"),
@@ -45,75 +68,33 @@ class ShaderProgramCache {
             uMvpMatrixLoc = GLES20.glGetUniformLocation(programId, "uMvpMatrix"),
             uTexMatrixLoc = GLES20.glGetUniformLocation(programId, "uTexMatrix"),
             uTextureLoc = GLES20.glGetUniformLocation(programId, "uTexture"),
+            uImageTextureLoc = GLES20.glGetUniformLocation(programId, "uImageTexture"),
             uLutTextureLoc = GLES20.glGetUniformLocation(programId, "uLutTexture"),
+            uUseImageTexLoc = GLES20.glGetUniformLocation(programId, "uUseImageTex"),
+            uBypassGradeLoc = GLES20.glGetUniformLocation(programId, "uBypassGrade"),
             uOpacityLoc = GLES20.glGetUniformLocation(programId, "uOpacity"),
             uExposureLoc = GLES20.glGetUniformLocation(programId, "uExposure"),
             uContrastLoc = GLES20.glGetUniformLocation(programId, "uContrast"),
             uSaturationLoc = GLES20.glGetUniformLocation(programId, "uSaturation"),
             uLutIntensityLoc = GLES20.glGetUniformLocation(programId, "uLutIntensity"),
+            uWipeThresholdLoc = GLES20.glGetUniformLocation(programId, "uWipeThreshold"),
+            uWipeAngleRadLoc = GLES20.glGetUniformLocation(programId, "uWipeAngleRad"),
+            uDipColorLoc = GLES20.glGetUniformLocation(programId, "uDipColor"),
+            uDipAmountLoc = GLES20.glGetUniformLocation(programId, "uDipAmount"),
+            uGlitchAmountLoc = GLES20.glGetUniformLocation(programId, "uGlitchAmount"),
+            uTransitionProgressLoc = GLES20.glGetUniformLocation(programId, "uTransitionProgress"),
         )
 
         // Pre-bake studio LUT textures once off the draw loop
         val lutBuffer = ByteBuffer.allocateDirect(256 * 4).order(ByteOrder.nativeOrder())
-        prebakeLut(lutId = "none", buffer = lutBuffer) { t ->
-            Triple(t, t, t)
-        }
-        prebakeLut(lutId = "rec709", buffer = lutBuffer) { t ->
-            val s = t * t * (3f - 2f * t)
-            val v = lerp(t, s, 0.22f)
-            Triple(v, v, v)
-        }
-        prebakeLut(lutId = "teal_orange", buffer = lutBuffer) { t ->
-            val r = (t + 0.08f * t - 0.04f * (1f - t)).coerceIn(0f, 1f)
-            val g = (t + 0.02f * (1f - t)).coerceIn(0f, 1f)
-            val b = (t + 0.11f * (1f - t) - 0.08f * t).coerceIn(0f, 1f)
-            Triple(r, g, b)
-        }
-        prebakeLut(lutId = "kodak_2383", buffer = lutBuffer) { t ->
-            val s = t * t * (3f - 2f * t)
-            val base = lerp(t, s, 0.35f)
-            val r = (base * 1.04f + 0.015f).coerceIn(0f, 1f)
-            val g = (base * 0.99f).coerceIn(0f, 1f)
-            val b = (base * 0.93f + 0.02f * (1f - base)).coerceIn(0f, 1f)
-            Triple(r, g, b)
-        }
-        prebakeLut(lutId = "fuji_eterna", buffer = lutBuffer) { t ->
-            val lifted = (0.045f + t * 0.92f).coerceIn(0f, 1f)
-            val r = (lifted * 0.98f).coerceIn(0f, 1f)
-            val g = (lifted * 1.02f).coerceIn(0f, 1f)
-            val b = (lifted * 1.01f).coerceIn(0f, 1f)
-            Triple(r, g, b)
-        }
-        prebakeLut(lutId = "night_steel", buffer = lutBuffer) { t ->
-            val gamma = t.pow(1.12f)
-            val r = (gamma * 0.88f).coerceIn(0f, 1f)
-            val g = (gamma * 0.96f).coerceIn(0f, 1f)
-            val b = (gamma * 1.12f + 0.03f * (1f - gamma)).coerceIn(0f, 1f)
-            Triple(r, g, b)
-        }
-        prebakeLut(lutId = "cyber_neon", buffer = lutBuffer) { t ->
-            val r = (t * 0.92f + 0.08f * t * t).coerceIn(0f, 1f)
-            val g = (t * 1.06f + 0.04f * (1f - t)).coerceIn(0f, 1f)
-            val b = (t * 1.14f + 0.05f * (1f - t)).coerceIn(0f, 1f)
-            Triple(r, g, b)
-        }
-        prebakeLut(lutId = "vintage_sepia", buffer = lutBuffer) { t ->
-            val warm = (0.03f + t * 0.94f).coerceIn(0f, 1f)
-            val r = (warm * 1.08f + 0.03f).coerceIn(0f, 1f)
-            val g = (warm * 0.97f + 0.01f).coerceIn(0f, 1f)
-            val b = (warm * 0.80f).coerceIn(0f, 1f)
-            Triple(r, g, b)
-        }
-        prebakeLut(lutId = "vintage_16mm", buffer = lutBuffer) { t ->
-            val matte = (0.07f + t * 0.86f).coerceIn(0f, 1f)
-            val r = (matte * 1.02f).coerceIn(0f, 1f)
-            val g = (matte * 0.99f + 0.01f * (1f - t)).coerceIn(0f, 1f)
-            val b = (matte * 1.04f + 0.02f * (1f - t)).coerceIn(0f, 1f)
-            Triple(r, g, b)
+        for (lutId in StudioLutCurve.ALL_LUT_IDS) {
+            prebakeLut(lutId = lutId, buffer = lutBuffer)
         }
     }
 
     fun requireOesGradeProgram(): ProgramHandles? = oesGradeProgram
+
+    fun getLastCompileError(): String? = lastCompileError
 
     fun getLutTextureId(lutId: String): Int {
         return bakedLutTextures[lutId] ?: bakedLutTextures["none"] ?: 0
@@ -134,15 +115,14 @@ class ShaderProgramCache {
         }
     }
 
-    private inline fun prebakeLut(
+    private fun prebakeLut(
         lutId: String,
         buffer: ByteBuffer,
-        curve: (Float) -> Triple<Float, Float, Float>,
     ) {
         buffer.clear()
         for (i in 0 until 256) {
             val t = i / 255f
-            val (r, g, b) = curve(t)
+            val (r, g, b) = StudioLutCurve.computeRgb(lutId, t)
             buffer.put((r * 255f).roundToInt().coerceIn(0, 255).toByte())
             buffer.put((g * 255f).roundToInt().coerceIn(0, 255).toByte())
             buffer.put((b * 255f).roundToInt().coerceIn(0, 255).toByte())
@@ -152,6 +132,8 @@ class ShaderProgramCache {
 
         GLES20.glGenTextures(1, singleTexScratch, 0)
         val texId = singleTexScratch[0]
+        if (texId == 0) return
+
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
@@ -169,30 +151,61 @@ class ShaderProgramCache {
             buffer,
         )
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+        if (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
+            singleTexScratch[0] = texId
+            GLES20.glDeleteTextures(1, singleTexScratch, 0)
+            return
+        }
         bakedLutTextures[lutId] = texId
     }
 
     private fun compileAndLink(vsSrc: String, fsSrc: String): Int {
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, vsSrc)
         val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fsSrc)
+        if (vs == 0 || fs == 0) {
+            if (vs != 0) GLES20.glDeleteShader(vs)
+            if (fs != 0) GLES20.glDeleteShader(fs)
+            return 0
+        }
         val program = GLES20.glCreateProgram()
+        if (program == 0) {
+            GLES20.glDeleteShader(vs)
+            GLES20.glDeleteShader(fs)
+            return 0
+        }
         GLES20.glAttachShader(program, vs)
         GLES20.glAttachShader(program, fs)
         GLES20.glLinkProgram(program)
+        val linkStatus = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
         GLES20.glDeleteShader(vs)
         GLES20.glDeleteShader(fs)
+        if (linkStatus[0] == 0) {
+            lastCompileError = GLES20.glGetProgramInfoLog(program).takeIf { it.isNotBlank() }
+                ?: "GL program link failed."
+            GLES20.glDeleteProgram(program)
+            return 0
+        }
         return program
     }
 
     private fun compileShader(type: Int, source: String): Int {
         val shader = GLES20.glCreateShader(type)
+        if (shader == 0) return 0
         GLES20.glShaderSource(shader, source)
         GLES20.glCompileShader(shader)
+        val compiled = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compiled, 0)
+        if (compiled[0] == 0) {
+            lastCompileError = GLES20.glGetShaderInfoLog(shader).takeIf { it.isNotBlank() }
+                ?: "Shader compilation error (type $type)."
+            GLES20.glDeleteShader(shader)
+            return 0
+        }
         return shader
     }
 
     private companion object {
-        fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
         const val VERTEX_SHADER = """
             uniform mat4 uMvpMatrix;
@@ -200,9 +213,11 @@ class ShaderProgramCache {
             attribute vec2 aPosition;
             attribute vec2 aTexCoord;
             varying vec2 vTexCoord;
+            varying vec2 vRawTexCoord;
             void main() {
                 gl_Position = uMvpMatrix * vec4(aPosition, 0.0, 1.0);
                 vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
+                vRawTexCoord = aTexCoord;
             }
         """
 
@@ -210,30 +225,96 @@ class ShaderProgramCache {
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
             uniform samplerExternalOES uTexture;
+            uniform sampler2D uImageTexture;
             uniform sampler2D uLutTexture;
+            uniform int uUseImageTex;
+            uniform int uBypassGrade;
             uniform float uOpacity;
             uniform float uExposure;
             uniform float uContrast;
             uniform float uSaturation;
             uniform float uLutIntensity;
+            uniform float uWipeThreshold;
+            uniform float uWipeAngleRad;
+            uniform vec3 uDipColor;
+            uniform float uDipAmount;
+            uniform float uGlitchAmount;
+            uniform float uTransitionProgress;
+            varying vec2 vTexCoord;
+            varying vec2 vRawTexCoord;
+
+            vec4 sampleSource(vec2 uv) {
+                if (uUseImageTex == 1) {
+                    return texture2D(uImageTexture, uv);
+                }
+                return texture2D(uTexture, uv);
+            }
+
+            void main() {
+                vec2 uv = vTexCoord;
+                vec4 src;
+                if (uGlitchAmount > 0.001) {
+                    float band = floor(vRawTexCoord.y * 18.0);
+                    float stepTime = floor(uTransitionProgress * 24.0);
+                    float noise = fract(sin(band * 78.233 + stepTime * 19.13) * 43758.5453) - 0.5;
+                    float shift = noise * 0.09 * uGlitchAmount;
+                    float r = sampleSource(clamp(uv + vec2(shift, 0.0), 0.0, 1.0)).r;
+                    vec4 center = sampleSource(clamp(uv + vec2(shift * 0.35, 0.0), 0.0, 1.0));
+                    float b = sampleSource(clamp(uv - vec2(shift, 0.0), 0.0, 1.0)).b;
+                    src = vec4(r, center.g, b, center.a);
+                } else {
+                    src = sampleSource(uv);
+                }
+
+                vec3 finalRgb;
+                if (uBypassGrade == 1) {
+                    finalRgb = src.rgb;
+                } else {
+                    vec3 rgb = src.rgb * uExposure;
+                    rgb = (rgb - 0.5) * uContrast + 0.5;
+                    float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
+                    rgb = mix(vec3(luma), rgb, uSaturation);
+                    rgb = clamp(rgb, 0.0, 1.0);
+
+                    // Fast cached 1D-per-channel LUT grade lookup (zero branching, GPU-resident)
+                    vec3 graded;
+                    graded.r = texture2D(uLutTexture, vec2(rgb.r, 0.5)).r;
+                    graded.g = texture2D(uLutTexture, vec2(rgb.g, 0.5)).g;
+                    graded.b = texture2D(uLutTexture, vec2(rgb.b, 0.5)).b;
+
+                    finalRgb = mix(rgb, graded, uLutIntensity);
+                }
+
+                if (uDipAmount > 0.001) {
+                    finalRgb = mix(finalRgb, uDipColor, clamp(uDipAmount, 0.0, 1.0));
+                }
+
+                float wipeAlpha = 1.0;
+                if (uWipeThreshold < 0.999) {
+                    vec2 dir = vec2(cos(uWipeAngleRad), sin(uWipeAngleRad));
+                    float proj = dot(vRawTexCoord - vec2(0.5), dir) / (abs(dir.x) + abs(dir.y) + 0.0001) + 0.5;
+                    wipeAlpha = smoothstep(uWipeThreshold + 0.015, uWipeThreshold - 0.015, proj);
+                }
+
+                gl_FragColor = vec4(finalRgb, src.a * uOpacity * wipeAlpha);
+            }
+        """
+
+        // Safe minimal passthrough shader if complex LUT shader fails to compile on legacy GPUs
+        const val FRAGMENT_OES_FALLBACK_SHADER = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES uTexture;
+            uniform sampler2D uImageTexture;
+            uniform int uUseImageTex;
+            uniform float uOpacity;
             varying vec2 vTexCoord;
 
             void main() {
-                vec4 src = texture2D(uTexture, vTexCoord);
-                vec3 rgb = src.rgb * uExposure;
-                rgb = (rgb - 0.5) * uContrast + 0.5;
-                float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
-                rgb = mix(vec3(luma), rgb, uSaturation);
-                rgb = clamp(rgb, 0.0, 1.0);
-
-                // Fast cached 1D-per-channel LUT grade lookup (zero branching, GPU-resident)
-                vec3 graded;
-                graded.r = texture2D(uLutTexture, vec2(rgb.r, 0.5)).r;
-                graded.g = texture2D(uLutTexture, vec2(rgb.g, 0.5)).g;
-                graded.b = texture2D(uLutTexture, vec2(rgb.b, 0.5)).b;
-
-                vec3 finalRgb = mix(rgb, graded, uLutIntensity);
-                gl_FragColor = vec4(finalRgb, src.a * uOpacity);
+                vec4 src = (uUseImageTex == 1)
+                    ? texture2D(uImageTexture, vTexCoord)
+                    : texture2D(uTexture, vTexCoord);
+                gl_FragColor = vec4(src.rgb, src.a * uOpacity);
             }
         """
     }

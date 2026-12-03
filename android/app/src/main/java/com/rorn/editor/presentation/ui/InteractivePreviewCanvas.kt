@@ -16,12 +16,17 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,17 +50,26 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.rorn.editor.R
 import com.rorn.editor.domain.math.CoordinateMapper
 import com.rorn.editor.domain.model.PreviewResolutionTier
 import com.rorn.editor.domain.model.PreviewViewportFrame
+import com.rorn.editor.domain.model.ProxyMode
 import com.rorn.editor.engine.gl.RornPreviewGlRenderer
+import com.rorn.editor.presentation.i18n.RornLtrVideoStageProvider
 import com.rorn.editor.presentation.theme.RornNeonPalette
 import com.rorn.editor.presentation.viewmodel.PreviewEditorUiState
 import kotlin.math.hypot
@@ -64,11 +78,9 @@ import kotlin.math.roundToInt
 /**
  * Pure-black (#000000) interactive OpenGL ES preview stage with:
  * - Zero-allocation OpenGL frame rendering (`GLSurfaceView.RENDERMODE_WHEN_DIRTY`)
- * - 1-finger drag + 2-finger pinch-to-scale + corner handle resize + double-tap to center/1.0x
- * - Aspect Ratio Lock support (proportional vs freeform X/Y scaling)
- * - Live alignment/safe-zone guides and #00F3FF/#00FFFF bounds visible ONLY while touching/transforming,
- *   fading cleanly when touch ends
- * - Optional compact micro-nudge pad for sub-percent touch positioning/sizing.
+ * - 1-finger drag + 2-finger pinch-to-scale (locked or freeform X/Y) + corner handle resize + double-tap reset
+ * - Interactive non-destructive A/B Split Wipe (Raw Before vs Graded/Transformed After)
+ * - Live alignment/safe-zone guides and #00F3FF/#00FFFF bounds visible ONLY while touching/transforming
  */
 @Composable
 fun InteractivePreviewCanvas(
@@ -82,16 +94,22 @@ fun InteractivePreviewCanvas(
         panY: Float,
         zoom: Float,
         viewport: PreviewViewportFrame,
+        zoomXFactor: Float,
+        zoomYFactor: Float,
     ) -> Unit,
     onGestureEnd: () -> Unit,
     onDoubleTapReset: (touchX: Float, touchY: Float, viewport: PreviewViewportFrame) -> Unit,
     onMicroNudge: (deltaNormX: Float, deltaNormY: Float, deltaScale: Float) -> Unit,
     onToggleAspectLock: () -> Unit,
     onResetCenter: () -> Unit,
+    onSplitWipePositionChanged: (Float) -> Unit = {},
+    onRenderError: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val viewConfig = LocalViewConfiguration.current
+    val density = LocalDensity.current
     var containerSize by remember { mutableStateOf(IntSize(1, 1)) }
     var glSurfaceViewRef by remember { mutableStateOf<GLSurfaceView?>(null) }
 
@@ -99,6 +117,7 @@ fun InteractivePreviewCanvas(
         RornPreviewGlRenderer(
             onVideoSurfaceReady = onAttachVideoSurface,
             onRequestRender = { glSurfaceViewRef?.requestRender() },
+            onRenderError = onRenderError,
         )
     }
 
@@ -121,26 +140,51 @@ fun InteractivePreviewCanvas(
         uiState.projectAspectRatio,
         uiState.resolutionTier,
         uiState.activeColorGrade,
+        uiState.positionMs,
+        uiState.splitWipe,
+        uiState.proxyMode,
     ) {
         glRenderer.updateSceneState(
             layers = uiState.visibleLayers,
             projectAspectRatio = uiState.projectAspectRatio,
             resolutionTier = uiState.resolutionTier,
             colorGrade = uiState.activeColorGrade,
+            playbackPositionMs = uiState.positionMs,
+            splitWipe = uiState.splitWipe,
+            proxyMode = uiState.proxyMode,
         )
+    }
+
+    DisposableEffect(lifecycleOwner, glSurfaceViewRef, glRenderer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> glSurfaceViewRef?.onPause()
+                Lifecycle.Event.ON_RESUME -> glSurfaceViewRef?.onResume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            glRenderer.release()
+            onGestureEnd()
+            glSurfaceViewRef?.queueEvent {
+                glRenderer.releaseGlResourcesOnGlThread()
+            }
+            glRenderer.releaseMainThreadResources()
         }
     }
 
-    Box(
-        modifier = modifier
-            .background(RornNeonPalette.PureBlack)
-            .onSizeChanged { containerSize = it },
-    ) {
+    RornLtrVideoStageProvider {
+        Box(
+            modifier = modifier
+                .background(RornNeonPalette.PureBlack)
+                .onSizeChanged { containerSize = it },
+        ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = {
@@ -155,6 +199,7 @@ fun InteractivePreviewCanvas(
         )
 
         val latestViewport by rememberUpdatedState(viewportFrame)
+        val latestWipePos by rememberUpdatedState(uiState.splitWipe.positionFraction)
         val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
         val safeDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) }
 
@@ -172,34 +217,59 @@ fun InteractivePreviewCanvas(
                         var isMultiTouch = false
                         onTouchDown(downPos.x, downPos.y, latestViewport)
 
-                        do {
-                            val event = awaitPointerEvent()
-                            if (event.changes.size > 1) {
-                                isMultiTouch = true
-                            }
-                            val zoom = event.calculateZoom()
-                            val pan = event.calculatePan()
-                            val centroid = event.calculateCentroid(useCurrent = true)
-                            totalMovementPx += hypot(pan.x, pan.y)
-
-                            if (pan != Offset.Zero || zoom != 1f) {
-                                onTransformGesture(
-                                    centroid.x,
-                                    centroid.y,
-                                    pan.x,
-                                    pan.y,
-                                    zoom,
-                                    latestViewport,
-                                )
-                            }
-                            event.changes.forEach { change ->
-                                if (change.positionChanged()) {
-                                    change.consume()
+                        try {
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (event.changes.size > 1) {
+                                    isMultiTouch = true
                                 }
-                            }
-                        } while (event.changes.any { it.pressed })
+                                val zoom = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                totalMovementPx += hypot(pan.x, pan.y)
 
-                        onGestureEnd()
+                                val (zoomX, zoomY) = if (pressed.size >= 2) {
+                                    val prevSpanX = pressed.maxOf { it.previousPosition.x } - pressed.minOf { it.previousPosition.x }
+                                    val curSpanX = pressed.maxOf { it.position.x } - pressed.minOf { it.position.x }
+                                    val prevSpanY = pressed.maxOf { it.previousPosition.y } - pressed.minOf { it.previousPosition.y }
+                                    val curSpanY = pressed.maxOf { it.position.y } - pressed.minOf { it.position.y }
+                                    val zx = if (prevSpanX > 18f && curSpanX > 4f) {
+                                        (curSpanX / prevSpanX).coerceIn(0.5f, 2.0f)
+                                    } else {
+                                        zoom
+                                    }
+                                    val zy = if (prevSpanY > 18f && curSpanY > 4f) {
+                                        (curSpanY / prevSpanY).coerceIn(0.5f, 2.0f)
+                                    } else {
+                                        zoom
+                                    }
+                                    zx to zy
+                                } else {
+                                    zoom to zoom
+                                }
+
+                                if (pan != Offset.Zero || zoom != 1f || zoomX != 1f || zoomY != 1f) {
+                                    onTransformGesture(
+                                        centroid.x,
+                                        centroid.y,
+                                        pan.x,
+                                        pan.y,
+                                        zoom,
+                                        latestViewport,
+                                        zoomX,
+                                        zoomY,
+                                    )
+                                }
+                                event.changes.forEach { change ->
+                                    if (change.positionChanged()) {
+                                        change.consume()
+                                    }
+                                }
+                            } while (pressed.isNotEmpty())
+                        } finally {
+                            onGestureEnd()
+                        }
 
                         val nowMs = SystemClock.uptimeMillis()
                         val wasCleanTap = !isMultiTouch && totalMovementPx <= viewConfig.touchSlop
@@ -227,22 +297,114 @@ fun InteractivePreviewCanvas(
                 drawSnapGuides(uiState, latestViewport, guideAlpha, dashEffect)
                 drawActiveSelectionGizmo(uiState, latestViewport, guideAlpha)
             }
+
+            if (uiState.splitWipe.enabled) {
+                val wipeX = latestViewport.leftPx +
+                    latestViewport.widthPx * uiState.splitWipe.positionFraction.coerceIn(0.05f, 0.95f)
+                drawLine(
+                    color = RornNeonPalette.NeonCyanGlow,
+                    start = Offset(wipeX, latestViewport.topPx),
+                    end = Offset(wipeX, latestViewport.bottomPx),
+                    strokeWidth = 8f,
+                )
+                drawLine(
+                    color = RornNeonPalette.NeonCyan,
+                    start = Offset(wipeX, latestViewport.topPx),
+                    end = Offset(wipeX, latestViewport.bottomPx),
+                    strokeWidth = 2.5f,
+                )
+            }
+        }
+
+        // Interactive A/B Split Wipe Divider Grab Strip (doesn't block clip gestures outside the handle)
+        if (uiState.splitWipe.enabled && viewportFrame.widthPx > 10f) {
+            val wipeXPx = viewportFrame.leftPx +
+                viewportFrame.widthPx * uiState.splitWipe.positionFraction.coerceIn(0.05f, 0.95f)
+            val handleWidthPx = with(density) { 36.dp.toPx() }
+            val handleXOffset = (wipeXPx - handleWidthPx * 0.5f).roundToInt()
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(handleXOffset, 0) }
+                    .width(36.dp)
+                    .fillMaxHeight()
+                    .pointerInput(latestViewport) {
+                        detectHorizontalDragGestures { change, dragAmount ->
+                            change.consume()
+                            val vw = latestViewport.widthPx.coerceAtLeast(1f)
+                            val nextFrac = (latestWipePos + dragAmount / vw).coerceIn(0.05f, 0.95f)
+                            onSplitWipePositionChanged(nextFrac)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(6.dp)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(RornNeonPalette.PureBlack.copy(alpha = 0.9f))
+                        .border(1.5.dp, RornNeonPalette.NeonCyan, RoundedCornerShape(3.dp)),
+                )
+            }
+
+            // BEFORE / AFTER split badge near top-center
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(RornNeonPalette.PureBlack.copy(alpha = 0.84f))
+                    .border(1.dp, RornNeonPalette.NeonCyan.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.preview_split_raw),
+                    color = RornNeonPalette.HudTextMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = stringResource(
+                        R.string.preview_split_ab,
+                        (uiState.splitWipe.positionFraction * 100f).roundToInt(),
+                    ),
+                    color = RornNeonPalette.NeonCyan,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = stringResource(R.string.preview_split_after),
+                    color = RornNeonPalette.NeonBlue,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
 
         // Top-Left Compact Neon HUD Indicator
         uiState.selectedLayer?.let { selected ->
             val tf = selected.transform
             val tierTag = when (uiState.resolutionTier) {
-                PreviewResolutionTier.INTERACTIVE -> "SCRUB 0.65x"
-                PreviewResolutionTier.PLAYBACK -> "LIVE 0.85x"
-                PreviewResolutionTier.FULL_HD -> "HD 1.0x"
+                PreviewResolutionTier.PROXY_DRAFT -> stringResource(
+                    if (uiState.isGeneratingProxy) R.string.preview_tier_proxy_gen else R.string.preview_tier_proxy,
+                )
+                PreviewResolutionTier.INTERACTIVE -> stringResource(R.string.preview_tier_scrub)
+                PreviewResolutionTier.PLAYBACK -> stringResource(R.string.preview_tier_live)
+                PreviewResolutionTier.FULL_HD -> stringResource(
+                    if (uiState.proxyMode == ProxyMode.OFF) R.string.preview_tier_orig_hd else R.string.preview_tier_hd,
+                )
             }
             val scaleText = if (tf.aspectLocked) {
                 "${(tf.scaleX * 100f).roundToInt()}%"
             } else {
                 "${(tf.scaleX * 100f).roundToInt()}×${(tf.scaleY * 100f).roundToInt()}%"
             }
-            val lockTag = if (tf.aspectLocked) "LOCK" else "FREE"
+            val lockTag = stringResource(if (tf.aspectLocked) R.string.rail_lock else R.string.rail_free)
 
             Text(
                 text = "$scaleText · X ${(tf.x * 100f).roundToInt()} Y ${(tf.y * 100f).roundToInt()} · $lockTag · $tierTag",
@@ -276,7 +438,7 @@ fun InteractivePreviewCanvas(
                 .padding(top = 8.dp),
         ) {
             Text(
-                text = "ORIGINAL · BYPASS",
+                text = stringResource(R.string.preview_bypass_badge),
                 color = RornNeonPalette.PureBlack,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -302,6 +464,7 @@ fun InteractivePreviewCanvas(
                 onToggleAspectLock = onToggleAspectLock,
                 onResetCenter = onResetCenter,
             )
+        }
         }
     }
 }
@@ -335,7 +498,7 @@ private fun MicroNudgeOverlayPad(
             NudgeMiniButton(label = "−") { onNudge(0f, 0f, -scaleStep) }
             NudgeMiniButton(label = "+") { onNudge(0f, 0f, scaleStep) }
             NudgeMiniButton(
-                label = if (aspectLocked) "LOCK" else "FREE",
+                label = stringResource(if (aspectLocked) R.string.rail_lock else R.string.rail_free),
                 active = aspectLocked,
                 onClick = onToggleAspectLock,
             )
@@ -489,7 +652,12 @@ private fun DrawScope.drawActiveSelectionGizmo(
     alpha: Float,
 ) {
     val selected = uiState.selectedLayer ?: return
-    val corners = CoordinateMapper.computeScreenCorners(selected.transform, viewport)
+    val corners = CoordinateMapper.computeScreenCorners(
+        transform = selected.transform,
+        viewport = viewport,
+        projectAspectRatio = uiState.projectAspectRatio,
+        layerMediaAspectRatio = selected.mediaAspectRatio,
+    )
     // Order: TL(0,1), TR(2,3), BL(4,5), BR(6,7)
     val path = Path().apply {
         moveTo(corners[0], corners[1])

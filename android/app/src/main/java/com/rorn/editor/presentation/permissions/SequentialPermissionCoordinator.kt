@@ -28,34 +28,62 @@ class SequentialPermissionCoordinator {
     private val _readiness = MutableStateFlow(PermissionReadinessState())
     val readiness: StateFlow<PermissionReadinessState> = _readiness.asStateFlow()
 
+    private var sequenceStarted = false
+    private val pendingQueue = ArrayDeque<RuntimePermissionItem>()
+
+    fun beginStartupSequenceIfNeeded(context: Context): String? {
+        if (sequenceStarted) {
+            return _readiness.value.activePermission?.manifestPermission
+        }
+        sequenceStarted = true
+        val pending = evaluateStartupQueue(context)
+        pendingQueue.clear()
+        pendingQueue.addAll(pending)
+        val first = pendingQueue.removeFirstOrNull()
+        _readiness.value = _readiness.value.copy(
+            activePermission = first,
+            sequenceCompleted = first == null,
+        )
+        return first?.manifestPermission
+    }
+
     fun evaluateStartupQueue(context: Context): List<RuntimePermissionItem> {
         val required = AndroidPermissionPolicy.requiredStartupPermissions()
         val initialStatuses = HashMap<String, PermissionResolutionStatus>(required.size)
-        val pendingQueue = ArrayList<RuntimePermissionItem>(required.size)
+        val pendingList = ArrayList<RuntimePermissionItem>(required.size)
+
+        val hasPartialVisualAccess = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            ) == PackageManager.PERMISSION_GRANTED
 
         for (item in required) {
+            val isVisualMediaPerm = item.manifestPermission == android.Manifest.permission.READ_MEDIA_VIDEO ||
+                item.manifestPermission == android.Manifest.permission.READ_MEDIA_IMAGES
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 item.manifestPermission,
-            ) == PackageManager.PERMISSION_GRANTED
+            ) == PackageManager.PERMISSION_GRANTED || (hasPartialVisualAccess && isVisualMediaPerm)
+
             if (granted) {
                 initialStatuses[item.manifestPermission] = PermissionResolutionStatus.GRANTED
             } else {
                 initialStatuses[item.manifestPermission] = PermissionResolutionStatus.PENDING
-                pendingQueue += item
+                pendingList += item
             }
         }
 
         _readiness.value = PermissionReadinessState(
             items = required,
             statuses = initialStatuses,
-            activePermission = pendingQueue.firstOrNull(),
-            sequenceCompleted = pendingQueue.isEmpty(),
+            activePermission = pendingList.firstOrNull(),
+            sequenceCompleted = pendingList.isEmpty(),
         )
-        return pendingQueue
+        return pendingList
     }
 
-    fun recordResult(manifestPermission: String, isGranted: Boolean, queue: ArrayDeque<RuntimePermissionItem>) {
+    fun onPermissionDialogResult(manifestPermission: String, isGranted: Boolean): String? {
         val current = _readiness.value
         val updatedStatuses = current.statuses.toMutableMap().apply {
             this[manifestPermission] = if (isGranted) {
@@ -64,12 +92,13 @@ class SequentialPermissionCoordinator {
                 PermissionResolutionStatus.DENIED
             }
         }
-        val nextActive = queue.firstOrNull()
+        val nextActive = pendingQueue.removeFirstOrNull()
         _readiness.value = current.copy(
             statuses = updatedStatuses,
             activePermission = nextActive,
             sequenceCompleted = nextActive == null,
         )
+        return nextActive?.manifestPermission
     }
 }
 
@@ -85,33 +114,22 @@ fun AutoSequentialPermissionLauncher(
     onReadinessChanged: (PermissionReadinessState) -> Unit = {},
 ) {
     val context = LocalContext.current
-    var queue by remember { mutableStateOf<ArrayDeque<RuntimePermissionItem>?>(null) }
     var currentPromptPermission by remember { mutableStateOf<String?>(null) }
 
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { isGranted ->
-        val resolvedPerm = currentPromptPermission
-        val activeQueue = queue ?: return@rememberLauncherForActivityResult
-
-        if (resolvedPerm != null) {
-            coordinator.recordResult(resolvedPerm, isGranted, activeQueue)
-            onReadinessChanged(coordinator.readiness.value)
-        }
-
-        // Advance automatically to the next ungranted native system popup
-        val next = activeQueue.removeFirstOrNull()
-        currentPromptPermission = next?.manifestPermission
+        val resolvedPerm = currentPromptPermission ?: return@rememberLauncherForActivityResult
+        val nextPerm = coordinator.onPermissionDialogResult(resolvedPerm, isGranted)
+        onReadinessChanged(coordinator.readiness.value)
+        currentPromptPermission = nextPerm
     }
 
-    LaunchedEffect(Unit) {
-        val pending = coordinator.evaluateStartupQueue(context)
+    LaunchedEffect(coordinator) {
+        val firstPerm = coordinator.beginStartupSequenceIfNeeded(context)
         onReadinessChanged(coordinator.readiness.value)
-        if (pending.isNotEmpty()) {
-            val deque = ArrayDeque(pending)
-            val first = deque.removeFirst()
-            queue = deque
-            currentPromptPermission = first.manifestPermission
+        if (firstPerm != null) {
+            currentPromptPermission = firstPerm
         }
     }
 

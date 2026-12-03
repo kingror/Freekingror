@@ -1,6 +1,9 @@
 package com.rorn.editor.domain.math
 
+import com.rorn.editor.domain.model.ClipTransitionSpec
+import com.rorn.editor.domain.model.NormalizedTransform
 import com.rorn.editor.domain.model.PreviewLayerSpec
+import com.rorn.editor.domain.model.TextOverlayStyle
 import com.rorn.editor.domain.model.TimelineMarker
 import java.util.UUID
 import kotlin.math.abs
@@ -89,9 +92,15 @@ object TimelineEditEngine {
         rippleEnabled: Boolean,
     ): List<PreviewLayerSpec> {
         val target = clips.firstOrNull { it.clipId == clipId } ?: return clips
+        val prevClipEndMs = if (rippleEnabled) {
+            0L
+        } else {
+            clips.filter { it.trackId == target.trackId && it.endMs <= target.startMs }
+                .maxOfOrNull { it.endMs } ?: 0L
+        }
+        val maxExtendLeftMs = minOf(target.sourceOffsetMs, target.startMs - prevClipEndMs).coerceAtLeast(0L)
         val maxTrimForward = target.durationMs - MIN_CLIP_DURATION_MS
-        val minTrimBackward = -minOf(target.sourceOffsetMs, target.startMs)
-        val clampedDelta = deltaMs.coerceIn(minTrimBackward, maxTrimForward)
+        val clampedDelta = deltaMs.coerceIn(-maxExtendLeftMs, maxTrimForward)
         if (clampedDelta == 0L) return clips
 
         val newDuration = target.durationMs - clampedDelta
@@ -123,7 +132,16 @@ object TimelineEditEngine {
         rippleEnabled: Boolean,
     ): List<PreviewLayerSpec> {
         val target = clips.firstOrNull { it.clipId == clipId } ?: return clips
-        val nextDuration = (target.durationMs + deltaMs).coerceAtLeast(MIN_CLIP_DURATION_MS)
+        val maxDuration = if (rippleEnabled) {
+            Long.MAX_VALUE
+        } else {
+            val nextClipStart = clips
+                .filter { it.trackId == target.trackId && it.startMs >= target.endMs }
+                .minOfOrNull { it.startMs }
+            if (nextClipStart != null) (nextClipStart - target.startMs).coerceAtLeast(MIN_CLIP_DURATION_MS)
+            else Long.MAX_VALUE
+        }
+        val nextDuration = (target.durationMs + deltaMs).coerceIn(MIN_CLIP_DURATION_MS, maxDuration)
         val appliedDelta = nextDuration - target.durationMs
         if (appliedDelta == 0L) return clips
 
@@ -138,7 +156,8 @@ object TimelineEditEngine {
     }
 
     /**
-     * Reorders clips on a track and closes gaps when [rippleEnabled] is true.
+     * Reorders clips on a track and closes gaps when [rippleEnabled] is true,
+     * or preserves non-overlapping positions when [rippleEnabled] is false.
      */
     fun moveClipIndexOnTrack(
         clips: List<PreviewLayerSpec>,
@@ -156,6 +175,7 @@ object TimelineEditEngine {
         val newIndex = (oldIndex + direction).coerceIn(0, trackClips.lastIndex)
         if (oldIndex == -1 || oldIndex == newIndex) return clips
 
+        val originalSlotStarts = trackClips.map { it.startMs }
         val moved = trackClips.removeAt(oldIndex)
         trackClips.add(newIndex, moved)
 
@@ -167,12 +187,13 @@ object TimelineEditEngine {
                 updated
             }
         } else {
-            // Swap start times with adjacent clip
-            val a = trackClips[oldIndex]
-            val b = trackClips[newIndex]
-            trackClips[oldIndex] = a.copy(startMs = b.startMs)
-            trackClips[newIndex] = b.copy(startMs = a.startMs)
-            trackClips
+            var minStart = 0L
+            trackClips.mapIndexed { idx, clip ->
+                val alignedStart = maxOf(originalSlotStarts[idx], minStart)
+                val updated = clip.copy(startMs = alignedStart)
+                minStart = updated.endMs
+                updated
+            }
         }
 
         val otherClips = clips.filterNot { it.trackId == target.trackId }
@@ -224,5 +245,128 @@ object TimelineEditEngine {
 
     fun totalTimelineDurationMs(clips: List<PreviewLayerSpec>): Long {
         return clips.maxOfOrNull { it.endMs } ?: 0L
+    }
+
+    /**
+     * Captures/inserts a freeze-frame clip at [playheadMs].
+     * - If playhead lies inside a primary clip (away from edges by >= MIN_CLIP_DURATION_MS),
+     *   splits it cleanly and inserts a [freezeDurationMs] freeze segment in between.
+     * - Otherwise appends/inserts cleanly at [playheadMs], rippling subsequent clips on that track when enabled.
+     */
+    fun insertFreezeFrameAtPlayhead(
+        clips: List<PreviewLayerSpec>,
+        playheadMs: Long,
+        snapshotUri: String,
+        mediaAspectRatio: Float,
+        freezeDurationMs: Long = 2_000L,
+        rippleEnabled: Boolean = true,
+    ): List<PreviewLayerSpec> {
+        val safeFreezeDur = freezeDurationMs.coerceAtLeast(MIN_CLIP_DURATION_MS)
+        val primaryAtPlayhead = clips.firstOrNull {
+            !it.isOverlay && playheadMs >= it.startMs && playheadMs < it.endMs
+        } ?: clips.lastOrNull { !it.isOverlay }
+
+        val targetTrackId = primaryAtPlayhead?.trackId ?: "track_main"
+        val zIndex = primaryAtPlayhead?.zIndex ?: 0
+        val baseTransform = primaryAtPlayhead?.transform ?: NormalizedTransform()
+        val freezeId = "frz_${UUID.randomUUID().toString().take(8)}"
+
+        if (primaryAtPlayhead != null) {
+            val localSplit = playheadMs - primaryAtPlayhead.startMs
+            if (localSplit >= MIN_CLIP_DURATION_MS &&
+                primaryAtPlayhead.durationMs - localSplit >= MIN_CLIP_DURATION_MS
+            ) {
+                val left = primaryAtPlayhead.copy(durationMs = localSplit)
+                val freezeClip = PreviewLayerSpec(
+                    clipId = freezeId,
+                    trackId = targetTrackId,
+                    zIndex = zIndex,
+                    mediaUri = primaryAtPlayhead.mediaUri,
+                    proxyUri = primaryAtPlayhead.proxyUri,
+                    isOverlay = false,
+                    startMs = left.endMs,
+                    durationMs = safeFreezeDur,
+                    sourceOffsetMs = primaryAtPlayhead.sourceOffsetMs + localSplit,
+                    mediaAspectRatio = mediaAspectRatio,
+                    transform = baseTransform,
+                    isFreezeFrame = true,
+                    snapshotUri = snapshotUri,
+                    transition = ClipTransitionSpec.NONE,
+                )
+                val right = primaryAtPlayhead.copy(
+                    clipId = "${primaryAtPlayhead.clipId}_s_${UUID.randomUUID().toString().take(5)}",
+                    startMs = freezeClip.endMs,
+                    durationMs = primaryAtPlayhead.durationMs - localSplit,
+                    sourceOffsetMs = primaryAtPlayhead.sourceOffsetMs + localSplit,
+                )
+                val result = ArrayList<PreviewLayerSpec>(clips.size + 2)
+                for (clip in clips) {
+                    when {
+                        clip.clipId == primaryAtPlayhead.clipId -> {
+                            result += left
+                            result += freezeClip
+                            result += right
+                        }
+                        rippleEnabled && clip.trackId == targetTrackId && clip.startMs > primaryAtPlayhead.startMs ->
+                            result += clip.copy(startMs = clip.startMs + safeFreezeDur)
+                        else -> result += clip
+                    }
+                }
+                return result
+            }
+        }
+
+        val insertStart = playheadMs.coerceAtLeast(0L)
+        val freezeClip = PreviewLayerSpec(
+            clipId = freezeId,
+            trackId = targetTrackId,
+            zIndex = zIndex,
+            mediaUri = primaryAtPlayhead?.mediaUri ?: snapshotUri,
+            proxyUri = primaryAtPlayhead?.proxyUri,
+            isOverlay = false,
+            startMs = insertStart,
+            durationMs = safeFreezeDur,
+            sourceOffsetMs = primaryAtPlayhead?.sourceOffsetMs ?: 0L,
+            mediaAspectRatio = mediaAspectRatio,
+            transform = baseTransform,
+            isFreezeFrame = true,
+            snapshotUri = snapshotUri,
+        )
+        val shifted = clips.map { clip ->
+            if (rippleEnabled && clip.trackId == targetTrackId && clip.startMs >= insertStart) {
+                clip.copy(startMs = clip.startMs + safeFreezeDur)
+            } else {
+                clip
+            }
+        }
+        return (shifted + freezeClip).sortedWith(compareBy({ it.zIndex }, { it.startMs }))
+    }
+
+    /**
+     * Creates a new customizable Text Overlay layer anchored at [playheadMs] on top overlay track.
+     */
+    fun createTextOverlayLayer(
+        clips: List<PreviewLayerSpec>,
+        playheadMs: Long,
+        durationMs: Long = 3_000L,
+        style: TextOverlayStyle = TextOverlayStyle(),
+        projectAspectRatio: Float = 16f / 9f,
+        bitmapAspectRatio: Float = 2.6f,
+    ): PreviewLayerSpec {
+        val topZ = (clips.maxOfOrNull { it.zIndex } ?: 0) + 1
+        return PreviewLayerSpec(
+            clipId = "txt_${UUID.randomUUID().toString().take(8)}",
+            trackId = "track_text",
+            zIndex = topZ.coerceAtLeast(10),
+            mediaUri = "",
+            isOverlay = true,
+            startMs = playheadMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(MIN_CLIP_DURATION_MS),
+            sourceOffsetMs = 0L,
+            mediaAspectRatio = bitmapAspectRatio.coerceIn(0.4f, 8.0f),
+            transform = NormalizedTransform(scaleX = 0.42f, scaleY = 0.42f, aspectLocked = true),
+            transition = ClipTransitionSpec.NONE,
+            textOverlay = style,
+        )
     }
 }

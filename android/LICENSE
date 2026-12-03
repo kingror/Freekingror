@@ -1,0 +1,33 @@
+RORN STUDIO COMMERCIAL SOFTWARE LICENSE
+Copyright (c) 2026 RORN Studio. All Rights Reserved.
+
+PROPRIETARY AND CONFIDENTIAL — COMMERCIAL DISTRIBUTION
+
+This software application ("RORN"), including all Kotlin source code, Jetpack Compose UI modules,
+OpenGL ES shaders, AndroidX Media3 processing graphs, Room schemas, build configurations,
+visual assets, and documentation, is proprietary commercial software owned exclusively by RORN Studio.
+
+1. Zero Source-Code Exposure
+   No license is granted under any copyleft license (including GNU GPL, AGPL, or LGPL static-link
+   terms). Neither the source code nor derivative works of RORN are required to be disclosed,
+   distributed, or made open source.
+
+2. Permitted Distribution
+   Compiled binary distributions (Android App Bundle .aab / APK) may be distributed commercially
+   via Google Play Store and authorized distribution channels under this proprietary license.
+
+3. Restrictions
+   Except as expressly permitted by applicable law or written agreement with RORN Studio, you may not:
+   - Reverse engineer, decompile, disassemble, or attempt to extract the source code of RORN.
+   - Redistribute, sublicense, rent, lease, or publish the RORN source code or internal modules.
+   - Remove or alter any copyright, trademark, or proprietary notice in the software.
+
+4. Third-Party Components
+   RORN exclusively incorporates permissively licensed third-party libraries (Apache License 2.0,
+   MIT, BSD, and official Google Android / Play SDK terms), as documented in THIRD_PARTY_LICENSES.md.
+   No GPL, AGPL, or strong-copyleft code is linked or bundled.
+
+5. Disclaimer
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+   BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND
+   NONINFRINGEMENT.

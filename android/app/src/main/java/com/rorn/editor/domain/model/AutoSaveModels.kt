@@ -60,6 +60,8 @@ object ProjectSnapshotFingerprint {
         presetIntensity: Float,
         rippleModeEnabled: Boolean,
         loopRegion: LoopRegion,
+        snapshots: List<FrameSnapshot> = emptyList(),
+        proxyMode: ProxyMode = ProxyMode.AUTO_DRAFT,
     ): Long {
         var h = 1469598103934665603L // FNV-1a 64-bit offset basis
         fun mixLong(v: Long) {
@@ -80,7 +82,10 @@ object ProjectSnapshotFingerprint {
             mixString(layer.trackId)
             mixInt(layer.zIndex)
             mixString(layer.mediaUri)
+            mixString(layer.proxyUri ?: "")
             mixInt(if (layer.isOverlay) 1 else 0)
+            mixInt(if (layer.isFreezeFrame) 1 else 0)
+            mixString(layer.snapshotUri ?: "")
             mixLong(layer.startMs)
             mixLong(layer.durationMs)
             mixLong(layer.sourceOffsetMs)
@@ -93,6 +98,33 @@ object ProjectSnapshotFingerprint {
             mixFloat(tf.rotationDeg)
             mixFloat(tf.opacity)
             mixInt(if (tf.aspectLocked) 1 else 0)
+            val tr = layer.transition
+            mixInt(tr.type.ordinal)
+            mixInt(tr.inStyle.ordinal)
+            mixInt(tr.outStyle.ordinal)
+            mixLong(tr.inDurationMs)
+            mixLong(tr.holdDurationMs)
+            mixLong(tr.outDurationMs)
+            mixInt(tr.easing.ordinal)
+            val tx = layer.textOverlay
+            if (tx != null) {
+                mixInt(1)
+                mixString(tx.text)
+                mixInt(tx.fontFamily.ordinal)
+                mixFloat(tx.fontSizeSp)
+                mixLong(tx.textColorHex)
+                mixLong(tx.strokeColorHex)
+                mixFloat(tx.strokeWidthDp)
+                mixInt(if (tx.shadowEnabled) 1 else 0)
+                mixFloat(tx.shadowRadiusDp)
+                mixLong(tx.shadowColorHex)
+                mixInt(if (tx.backingPillEnabled) 1 else 0)
+                mixLong(tx.backingPillColorHex)
+                mixInt(tx.alignment.ordinal)
+                mixFloat(tx.letterSpacingEm)
+            } else {
+                mixInt(0)
+            }
         }
 
         mixInt(markers.size)
@@ -102,12 +134,21 @@ object ProjectSnapshotFingerprint {
             mixString(mk.label)
         }
 
+        mixInt(snapshots.size)
+        for (snap in snapshots) {
+            mixString(snap.id)
+            mixLong(snap.timestampMs)
+            mixString(snap.imageUri)
+            mixString(snap.label)
+        }
+
         mixString(selectedPresetId)
         mixFloat(presetIntensity)
         mixInt(if (rippleModeEnabled) 1 else 0)
         mixLong(loopRegion.inMs)
         mixLong(loopRegion.outMs)
         mixInt(if (loopRegion.enabled) 1 else 0)
+        mixInt(proxyMode.ordinal)
 
         return h
     }

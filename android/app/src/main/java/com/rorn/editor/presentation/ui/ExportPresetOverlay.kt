@@ -15,14 +15,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rorn.editor.R
+import com.rorn.editor.domain.math.ExportStorageEstimator
 import com.rorn.editor.domain.model.ExportJobState
 import com.rorn.editor.domain.model.ExportPresetCatalog
 import com.rorn.editor.domain.model.ExportPresetProfile
 import com.rorn.editor.domain.model.ExportProfileId
+import com.rorn.editor.presentation.i18n.subtitleRes
+import com.rorn.editor.presentation.i18n.titleRes
 import com.rorn.editor.presentation.theme.RornNeonPalette
 
 /**
@@ -39,6 +44,8 @@ fun ExportPresetOverlay(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val selectedProfileTitle = stringResource(selectedProfile.id.titleRes())
+
     Column(
         modifier = modifier
             .fillMaxWidth(0.72f)
@@ -54,14 +61,14 @@ fun ExportPresetOverlay(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "OFFLINE MEDIA3 EXPORT",
+                text = stringResource(R.string.export_title),
                 color = RornNeonPalette.NeonCyan,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
             )
             Text(
-                text = "CLOSE",
+                text = stringResource(R.string.action_close),
                 color = RornNeonPalette.HudTextPrimary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -100,13 +107,13 @@ fun ExportPresetOverlay(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = profile.title,
+                        text = stringResource(profile.id.titleRes()),
                         color = if (isSelected) RornNeonPalette.NeonCyan else RornNeonPalette.HudTextPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = profile.subtitle,
+                        text = stringResource(profile.id.subtitleRes()),
                         color = RornNeonPalette.HudTextMuted,
                         fontSize = 9.sp,
                         fontFamily = FontFamily.Monospace,
@@ -122,7 +129,10 @@ fun ExportPresetOverlay(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     Text(
-                        text = "EXPORT ${selectedProfile.title.uppercase()}",
+                        text = stringResource(
+                            R.string.export_button_fmt,
+                            selectedProfileTitle.uppercase(),
+                        ),
                         color = RornNeonPalette.PureBlack,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -136,20 +146,25 @@ fun ExportPresetOverlay(
                 }
             }
             is ExportJobState.Exporting -> {
+                val activeProfileTitle = stringResource(exportJobState.profile.id.titleRes())
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "RENDERING ${exportJobState.profile.title.uppercase()} · ${exportJobState.progressPercent}%",
+                            text = stringResource(
+                                R.string.export_rendering_fmt,
+                                activeProfileTitle.uppercase(),
+                                exportJobState.progressPercent,
+                            ),
                             color = RornNeonPalette.NeonBlue,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "CANCEL",
+                            text = stringResource(R.string.action_cancel),
                             color = RornNeonPalette.HudTextPrimary,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
@@ -175,13 +190,16 @@ fun ExportPresetOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "SAVED: ${exportJobState.outputPath.substringAfterLast('/')}",
+                        text = stringResource(
+                            R.string.export_saved_fmt,
+                            exportJobState.outputPath.substringAfterLast('/'),
+                        ),
                         color = RornNeonPalette.NeonCyan,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                     )
                     Text(
-                        text = "DONE",
+                        text = stringResource(R.string.action_done),
                         color = RornNeonPalette.PureBlack,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -192,6 +210,53 @@ fun ExportPresetOverlay(
                             .clickable(onClick = onDismissResult)
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     )
+                }
+            }
+            is ExportJobState.InsufficientStorage -> {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(
+                            R.string.export_low_storage_fmt,
+                            ExportStorageEstimator.formatSizeReadable(exportJobState.requiredBytes),
+                            ExportStorageEstimator.formatSizeReadable(exportJobState.availableBytes),
+                        ),
+                        color = RornNeonPalette.NeonCyan,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        if (exportJobState.profile.id != ExportProfileId.FAST_DRAFT) {
+                            Text(
+                                text = stringResource(R.string.export_use_fast_draft),
+                                color = RornNeonPalette.PureBlack,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(RornNeonPalette.NeonCyan)
+                                    .clickable {
+                                        onSelectProfile(ExportProfileId.FAST_DRAFT)
+                                        onDismissResult()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.action_dismiss),
+                            color = RornNeonPalette.HudTextPrimary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(1.dp, RornNeonPalette.DockBorder, RoundedCornerShape(6.dp))
+                                .clickable(onClick = onDismissResult)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
             is ExportJobState.Failed -> {
@@ -206,7 +271,7 @@ fun ExportPresetOverlay(
                         fontSize = 10.sp,
                     )
                     Text(
-                        text = "RETRY",
+                        text = stringResource(R.string.action_retry),
                         color = RornNeonPalette.NeonCyan,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,

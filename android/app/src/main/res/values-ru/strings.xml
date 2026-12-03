@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RORN Studio</string>
+
+    <!-- Home Screen -->
+    <string name="home_tagline">ОФЛАЙН-ВИДЕОСТУДИЯ</string>
+    <string name="home_subtitle_format">Media3 · OpenGL ES · %1$s</string>
+    <string name="home_theme_button_prefix">ТЕМА</string>
+    <string name="home_language_button">ЯЗЫК</string>
+    <string name="home_settings_button">НАСТРОЙКИ</string>
+    <string name="home_precision_timeline">ТОЧНАЯ ШКАЛА</string>
+    <string name="home_hero_title">Монтаж без интернета</string>
+    <string name="home_hero_description">Аппаратное воспроизведение Media3, цветокоррекция OpenGL в реальном времени и автосохранение в Room.</string>
+    <string name="home_new_project">+ НОВЫЙ ПРОЕКТ</string>
+    <string name="home_version_footer">Версия %1$s · Монтаж работает полностью офлайн</string>
+    <string name="home_recent_projects_count">НЕДАВНИЕ ПРОЕКТЫ (%1$d)</string>
+    <string name="home_local_room_db">ЛОКАЛЬНАЯ БАЗА ROOM</string>
+    <string name="home_no_projects">Сохранённых проектов пока нет. Нажмите + НОВЫЙ ПРОЕКТ, чтобы начать.</string>
+    <string name="home_just_created">Только что создан</string>
+    <string name="home_project_title">Проект %1$s</string>
+    <string name="home_project_meta">Сохранено %1$s · Лук: %2$s</string>
+    <string name="home_open">ОТКРЫТЬ</string>
+    <string name="home_delete">УДАЛ.</string>
+    <string name="home_update_banner">Доступно обновление · Обновите за %1$dд %2$dч</string>
+    <string name="home_later">ПОЗЖЕ</string>
+    <string name="home_update_now">ОБНОВИТЬ</string>
+    <string name="home_update_required_title">ТРЕБУЕТСЯ ОБНОВЛЕНИЕ</string>
+    <string name="home_update_required_body">Истёк 7-дневный льготный период. Обновите RORN Studio до сборки %1$d в Google Play для продолжения.</string>
+    <string name="home_update_play">ОБНОВИТЬ В GOOGLE PLAY</string>
+
+    <!-- Theme & Language Pickers -->
+    <string name="picker_theme_title">ВЫБОР ТЕМЫ СТУДИИ</string>
+    <string name="picker_theme_subtitle">Применяется мгновенно и сохраняется офлайн</string>
+    <string name="picker_language_title">ВЫБОР ЯЗЫКА ПРИЛОЖЕНИЯ</string>
+    <string name="picker_language_subtitle">Мгновенная локализация · Арабский включает RTL</string>
+    <string name="picker_rtl_badge">RTL</string>
+    <string name="picker_ltr_badge">LTR</string>
+
+    <!-- Common Actions -->
+    <string name="action_done">ГОТОВО</string>
+    <string name="action_close">ЗАКРЫТЬ</string>
+    <string name="action_cancel">ОТМЕНА</string>
+    <string name="action_dismiss">СКРЫТЬ</string>
+    <string name="action_retry">ПОВТОРИТЬ</string>
+
+    <!-- Studio Themes -->
+    <string name="theme_pure_black_name">Чисто чёрная</string>
+    <string name="theme_pure_black_subtitle">#000000 AMOLED · Неоновый циан и синий</string>
+    <string name="theme_midnight_slate_name">Ночной сланец</string>
+    <string name="theme_midnight_slate_subtitle">Тёмный сланец · Ледяной циан и синий</string>
+    <string name="theme_high_contrast_name">Высокий контраст</string>
+    <string name="theme_high_contrast_subtitle">Глубокий чёрный · Яркий циан и белый</string>
+
+    <!-- Clean Settings Overlay -->
+    <string name="settings_title">НАСТРОЙКИ RORN STUDIO</string>
+    <string name="settings_subtitle">Оформление, язык, напоминания, обновления, кэш и лицензия</string>
+    <string name="settings_section_theme">ТЕМА ПРИЛОЖЕНИЯ</string>
+    <string name="settings_section_language">ЯЗЫК ПРИЛОЖЕНИЯ</string>
+    <string name="settings_section_reminder">ЕЖЕДНЕВНОЕ НАПОМИНАНИЕ</string>
+    <string name="settings_reminder_title">Дневное уведомление (15:00 – 16:00 по местному времени)</string>
+    <string name="settings_reminder_perm_disabled">Разрешение на уведомления отключено в настройках Android.</string>
+    <string name="settings_reminder_desc">Отправляет не более 1 тихого напоминания раз в 24 часа в дневное окно.</string>
+    <string name="settings_section_updates">СТАТУС ОБНОВЛЕНИЙ</string>
+    <string name="settings_update_checking">Проверка новых версий в Google Play...</string>
+    <string name="settings_update_uptodate">Актуальная версия · v%1$s (%2$d)</string>
+    <string name="settings_update_downloaded">Обновление загружено · Перезапустите RORN (осталось %1$dд %2$dч)</string>
+    <string name="settings_update_grace">Доступно обновление (сборка %1$d) · Осталось %2$dд %3$dч</string>
+    <string name="settings_update_mandatory">Обязательное обновление (сборка %1$d) · 7-дневный срок истёк</string>
+    <string name="settings_update_note">Обновления устанавливаются через Google Play с 7-дневным неблокирующим сроком.</string>
+    <string name="settings_update_restart">ПЕРЕЗАПУСТИТЬ</string>
+    <string name="settings_checking">ПРОВЕРКА...</string>
+    <string name="settings_check_now">ПРОВЕРИТЬ</string>
+    <string name="settings_section_storage">ПАМЯТЬ И КЭШ</string>
+    <string name="settings_cache_label">Временный кэш прокси и кадров: %1$s</string>
+    <string name="settings_cache_hint">Безопасно очищать в любое время; проекты Room и экспорты не затрагиваются.</string>
+    <string name="settings_cache_cleared">Очищено %1$s временного кэша предпросмотра.</string>
+    <string name="settings_cache_clean">Временный кэш предпросмотра уже очищен.</string>
+    <string name="settings_clear_cache">ОЧИСТИТЬ КЭШ</string>
+    <string name="settings_section_license">КОММЕРЧЕСКАЯ ЛИЦЕНЗИЯ И ВЕРСИЯ</string>
+    <string name="settings_version_line">RORN Studio v%1$s (Сборка %2$d)</string>
+    <string name="settings_license_body">Copyright (c) 2026 RORN Studio. Проприетарное коммерческое ПО с закрытым исходным кодом. Использует исключительно библиотеки Apache-2.0 / MIT / BSD и официальные Android / Media3.</string>
+
+    <!-- Daily Reminder Notification -->
+    <string name="notification_channel_name">Ежедневное напоминание студии</string>
+    <string name="notification_channel_desc">Необязательное ежедневное дневное напоминание (15:00–16:00)</string>
+    <string name="notification_daily_title">RORN Studio</string>
+    <string name="notification_daily_body">Готовы продолжить монтаж или начать новый клип?</string>
+
+    <!-- Editor Screen & Recovery -->
+    <string name="editor_missing_media_title">ОТСУТСТВУЮТ МЕДИА (%1$d)</string>
+    <string name="editor_missing_media_body">Не удалось прочитать \'%1$s\'. Привяжите локальный файл заново или удалите клип.</string>
+    <string name="editor_recheck">ПРОВЕРИТЬ</string>
+    <string name="editor_remove_clip">УДАЛИТЬ КЛИП</string>
+    <string name="editor_relink_media">ПЕРЕПРИВЯЗАТЬ</string>
+    <string name="editor_saving">СОХРАНЕНИЕ</string>
+    <string name="editor_saved">СОХРАНЕНО</string>
+    <string name="editor_recovered_checkpoint">ВОССТАНОВЛЕНО · НАЖМИТЕ ДЛЯ СКРЫТИЯ</string>
+    <string name="editor_relink_unreadable">Выбранный файл не открывается. Выберите доступное видео или изображение.</string>
+
+    <!-- Neon Preview Rail & Transport & Timeline -->
+    <string name="rail_home">ДОМОЙ</string>
+    <string name="rail_theme">ТЕМА</string>
+    <string name="rail_play">ПУСК</string>
+    <string name="rail_pause">ПАУЗА</string>
+    <string name="rail_proxy_auto">PRX:A</string>
+    <string name="rail_proxy_on">PRX:ВКЛ</string>
+    <string name="rail_proxy_off">PRX:ВЫК</string>
+    <string name="rail_ab">A/B</string>
+    <string name="rail_looks">ЦВЕТ</string>
+    <string name="rail_trans">ПЕРЕХ</string>
+    <string name="rail_text">ТЕКСТ</string>
+    <string name="rail_nudge">СДВИГ</string>
+    <string name="rail_lock">ЗАМОК</string>
+    <string name="rail_free">СВОБ</string>
+    <string name="rail_snap">ПРИВЯЗ</string>
+    <string name="rail_export">ЭКСПОРТ</string>
+    <string name="rail_dock">ДОК</string>
+    <string name="rail_max">МАКС</string>
+    <string name="transport_mark">МЕТКА</string>
+    <string name="transport_in">IN</string>
+    <string name="transport_out">OUT</string>
+    <string name="transport_loop">ПЕТЛЯ</string>
+    <string name="timeline_ripple_on">СДВИГ: ВКЛ</string>
+    <string name="timeline_ripple_gap">СДВИГ: ПАУЗА</string>
+    <string name="timeline_split">РЕЗ</string>
+    <string name="timeline_freeze">СТОП-К</string>
+    <string name="timeline_snap_img">СНИМОК</string>
+    <string name="timeline_move_left">◀ КЛИП</string>
+    <string name="timeline_move_right">КЛИП ▶</string>
+    <string name="timeline_delete">УДАЛ.</string>
+    <string name="timeline_prev_mk">◀ МТК</string>
+    <string name="timeline_next_mk">МТК ▶</string>
+
+    <!-- Preview Stage HUD -->
+    <string name="preview_tier_proxy_gen">ПРОКСИ…</string>
+    <string name="preview_tier_proxy">ПРОКСИ</string>
+    <string name="preview_tier_scrub">СКРАБ 0.65x</string>
+    <string name="preview_tier_live">ЛАЙВ 0.85x</string>
+    <string name="preview_tier_orig_hd">ОРИГ HD</string>
+    <string name="preview_tier_hd">HD 1.0x</string>
+    <string name="preview_bypass_badge">ОРИГИНАЛ · ОБХОД</string>
+    <string name="preview_split_raw">ОРИГ</string>
+    <string name="preview_split_ab">A/B %1$d%%</string>
+    <string name="preview_split_after">ПОСЛЕ</string>
+
+    <!-- Looks / LUT Overlay -->
+    <string name="look_category_all">Все</string>
+    <string name="look_category_cinema">Кино</string>
+    <string name="look_category_film">Плёнка</string>
+    <string name="look_category_vintage">Винтаж</string>
+    <string name="look_tag_natural">База</string>
+    <string name="look_preset_original">Оригинал</string>
+    <string name="look_preset_rec709">Rec.709 Натур.</string>
+    <string name="look_preset_teal_orange">Teal &amp; Orange</string>
+    <string name="look_preset_night_steel">Ночная сталь</string>
+    <string name="look_preset_cyber_neon">Кибер-неон</string>
+    <string name="look_preset_kodak_2383">Kodak 2383 Print</string>
+    <string name="look_preset_fuji_eterna">Fuji Eterna Soft</string>
+    <string name="look_preset_warm_sepia">Тёплая сепия 1978</string>
+    <string name="look_preset_faded_16mm">Матовый 16mm</string>
+    <string name="look_ab_wipe">A/B ШТОРКА</string>
+    <string name="look_hold_bypass">УДЕРЖ. ОБХОД</string>
+    <string name="look_original_active">ОРИГИНАЛ</string>
+    <string name="look_strength">СИЛА</string>
+
+    <!-- Transition Editor Overlay -->
+    <string name="trans_header">ПЕРЕХОД · %1$s</string>
+    <string name="trans_timing_summary">ВХОД %1$d · ПАУЗА %2$d · ВЫХ %3$dмс</string>
+    <string name="trans_in_style">ВХОД: %1$s ↻</string>
+    <string name="trans_out_style">ВЫХОД: %1$s ↻</string>
+    <string name="trans_label_in">ВХ %1$dмс</string>
+    <string name="trans_label_hold">УД %1$dмс</string>
+    <string name="trans_label_out">ВЫХ %1$dмс</string>
+    <string name="trans_phase_match_main">Как осн.</string>
+    <string name="trans_type_cut">Стык</string>
+    <string name="trans_type_dissolve">Наплыв</string>
+    <string name="trans_type_dip_black">Через чёрн.</string>
+    <string name="trans_type_dip_cyan">Через циан</string>
+    <string name="trans_type_slide_left">Сдвиг Л</string>
+    <string name="trans_type_slide_right">Сдвиг П</string>
+    <string name="trans_type_slide_up">Сдвиг В</string>
+    <string name="trans_type_slide_down">Сдвиг Н</string>
+    <string name="trans_type_push">Толчок</string>
+    <string name="trans_type_wipe_h">Шторка Г</string>
+    <string name="trans_type_wipe_v">Шторка В</string>
+    <string name="trans_type_wipe_diag">Шторка Д</string>
+    <string name="trans_type_zoom_in">Зум +</string>
+    <string name="trans_type_zoom_out">Зум -</string>
+    <string name="trans_type_spin_whip">Вращение</string>
+    <string name="trans_type_glitch_flash">Глитч</string>
+    <string name="trans_easing_linear">Линейно</string>
+    <string name="trans_easing_ease_in">Ускор.</string>
+    <string name="trans_easing_ease_out">Замедл.</string>
+    <string name="trans_easing_ease_in_out">Плавно</string>
+    <string name="trans_easing_snappy">Резко</string>
+
+    <!-- Text Fonts & Styles Overlay -->
+    <string name="text_editor_title">ШРИФТЫ И СТИЛИ ТЕКСТА</string>
+    <string name="text_editor_add">+ ТЕКСТ</string>
+    <string name="text_editor_empty_hint">Нажмите + ТЕКСТ или выберите текстовый слой на шкале.</string>
+    <string name="text_align_short_left">Л</string>
+    <string name="text_align_short_center">Ц</string>
+    <string name="text_align_short_right">П</string>
+    <string name="text_pill_stroke">ОБВОДКА</string>
+    <string name="text_pill_glow">СВЕЧЕН.</string>
+    <string name="text_pill_pill">ФОН</string>
+    <string name="text_size_fmt">РАЗМ %1$d</string>
+    <string name="text_track_fmt">ИНТЕРВ %1$d</string>
+    <string name="font_clean_sans">Чистый Sans</string>
+    <string name="font_bold_display">Жирный</string>
+    <string name="font_condensed_cinema">Кино узкий</string>
+    <string name="font_mono_tech">Моно Тех</string>
+    <string name="font_serif_editorial">Антиква</string>
+    <string name="font_neon_italic">Неон Курсив</string>
+
+    <!-- Export Overlay -->
+    <string name="export_title">ОФЛАЙН-ЭКСПОРТ MEDIA3</string>
+    <string name="export_button_fmt">ЭКСПОРТ: %1$s</string>
+    <string name="export_rendering_fmt">РЕНДЕР %1$s · %2$d%%</string>
+    <string name="export_saved_fmt">СОХРАНЕНО: %1$s</string>
+    <string name="export_low_storage_fmt">МАЛО ПАМЯТИ · Нужно ~%1$s, свободно %2$s.</string>
+    <string name="export_use_fast_draft">БЫСТРЫЙ ЧЕРНОВИК</string>
+    <string name="export_profile_fast_draft">Быстрый черновик</string>
+    <string name="export_profile_fast_draft_sub">720p · 30fps · 4.5 Mbps H.264</string>
+    <string name="export_profile_balanced_1080p">Стандарт 1080p</string>
+    <string name="export_profile_balanced_1080p_sub">1080p · 30fps · 12 Mbps H.264</string>
+    <string name="export_profile_high_quality">Макс. качество</string>
+    <string name="export_profile_high_quality_sub">2160p · 60fps · 28 Mbps HEVC</string>
+    <string name="export_error_no_clips">На шкале нет клипов для экспорта.</string>
+    <string name="export_error_missing_media">Отсутствует исходник для \'%1$s\'. Привяжите заново или удалите клип перед экспортом.</string>
+</resources>

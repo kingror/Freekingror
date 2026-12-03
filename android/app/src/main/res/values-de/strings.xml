@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RORN Studio</string>
+
+    <!-- Home Screen -->
+    <string name="home_tagline">OFFLINE-VIDEOSTUDIO</string>
+    <string name="home_subtitle_format">Media3 · OpenGL ES · %1$s</string>
+    <string name="home_theme_button_prefix">DESIGN</string>
+    <string name="home_language_button">SPRACHE</string>
+    <string name="home_settings_button">EINSTELLUNGEN</string>
+    <string name="home_precision_timeline">PRÄZISIONS-TIMELINE</string>
+    <string name="home_hero_title">Offline erstellen &amp; schneiden</string>
+    <string name="home_hero_description">Hardwarebeschleunigte Media3-Wiedergabe, Echtzeit-OpenGL-Grading und änderungsbasierte Room-Speicherung.</string>
+    <string name="home_new_project">+ NEUES PROJEKT</string>
+    <string name="home_version_footer">Version %1$s · Bearbeitung ohne Internet möglich</string>
+    <string name="home_recent_projects_count">LETZTE PROJEKTE (%1$d)</string>
+    <string name="home_local_room_db">LOKALE ROOM-DB</string>
+    <string name="home_no_projects">Noch keine gespeicherten Projekte. Tippe auf + NEUES PROJEKT, um zu starten.</string>
+    <string name="home_just_created">Gerade erstellt</string>
+    <string name="home_project_title">Projekt %1$s</string>
+    <string name="home_project_meta">Gespeichert %1$s · Look: %2$s</string>
+    <string name="home_open">ÖFFNEN</string>
+    <string name="home_delete">LÖSCHEN</string>
+    <string name="home_update_banner">Neues Update verfügbar · Innerhalb von %1$dT %2$dStd aktualisieren</string>
+    <string name="home_later">SPÄTER</string>
+    <string name="home_update_now">JETZT AKTUALISIEREN</string>
+    <string name="home_update_required_title">UPDATE ERFORDERLICH</string>
+    <string name="home_update_required_body">Deine 7-tägige Kulanzfrist ist abgelaufen. Bitte aktualisiere RORN Studio auf Build %1$d bei Google Play, um fortzufahren.</string>
+    <string name="home_update_play">BEI GOOGLE PLAY AKTUALISIEREN</string>
+
+    <!-- Theme & Language Pickers -->
+    <string name="picker_theme_title">STUDIO-DESIGN WÄHLEN</string>
+    <string name="picker_theme_subtitle">Wird sofort angewendet und offline gespeichert</string>
+    <string name="picker_language_title">APP-SPRACHE WÄHLEN</string>
+    <string name="picker_language_subtitle">Sofortige Offline-Lokalisierung · Arabisch aktiviert RTL-Layout</string>
+    <string name="picker_rtl_badge">RTL</string>
+    <string name="picker_ltr_badge">LTR</string>
+
+    <!-- Common Actions -->
+    <string name="action_done">FERTIG</string>
+    <string name="action_close">SCHLIESSEN</string>
+    <string name="action_cancel">ABBRECHEN</string>
+    <string name="action_dismiss">AUSBLENDEN</string>
+    <string name="action_retry">ERNEUT</string>
+
+    <!-- Studio Themes -->
+    <string name="theme_pure_black_name">Reines Schwarz</string>
+    <string name="theme_pure_black_subtitle">#000000 AMOLED · Neon-Cyan &amp; Blau</string>
+    <string name="theme_midnight_slate_name">Mitternachts-Schiefer</string>
+    <string name="theme_midnight_slate_subtitle">Dunkler Schiefer · Eiscyan &amp; Stahlblau</string>
+    <string name="theme_high_contrast_name">Hoher Kontrast</string>
+    <string name="theme_high_contrast_subtitle">Tiefschwarz · Kontrastreiches Cyan &amp; Weiß</string>
+
+    <!-- Clean Settings Overlay -->
+    <string name="settings_title">RORN STUDIO EINSTELLUNGEN</string>
+    <string name="settings_subtitle">Design, Sprache, Erinnerungen, Updates, Cache &amp; Lizenz</string>
+    <string name="settings_section_theme">APP-DESIGN</string>
+    <string name="settings_section_language">APP-SPRACHE</string>
+    <string name="settings_section_reminder">TÄGLICHE STUDIO-ERINNERUNG</string>
+    <string name="settings_reminder_title">Nachmittags-Check-in (15:00 – 16:00 Uhr Lokalzeit)</string>
+    <string name="settings_reminder_perm_disabled">Die Benachrichtigungsberechtigung ist in den Android-Einstellungen deaktiviert.</string>
+    <string name="settings_reminder_desc">Sendet maximal 1 ruhige Erinnerung alle 24 Stunden in deinem lokalen Nachmittagsfenster.</string>
+    <string name="settings_section_updates">APP-UPDATE-STATUS</string>
+    <string name="settings_update_checking">Suche nach neueren Versionen bei Google Play...</string>
+    <string name="settings_update_uptodate">Aktuell · v%1$s (%2$d)</string>
+    <string name="settings_update_downloaded">Update heruntergeladen · RORN zum Installieren neu starten (%1$dT %2$dStd übrig)</string>
+    <string name="settings_update_grace">Update verfügbar (Build %1$d) · Noch %2$dT %3$dStd in der 7-Tage-Frist</string>
+    <string name="settings_update_mandatory">Pflichtupdate (Build %1$d) · 7-tägige Frist abgelaufen</string>
+    <string name="settings_update_note">Updates erfolgen über Google Play mit einer nicht blockierenden 7-Tage-Kulanzfrist.</string>
+    <string name="settings_update_restart">NEU STARTEN ZUR INSTALLATION</string>
+    <string name="settings_checking">PRÜFE...</string>
+    <string name="settings_check_now">JETZT PRÜFEN</string>
+    <string name="settings_section_storage">SPEICHER &amp; CACHE</string>
+    <string name="settings_cache_label">Temporärer Proxy- &amp; Frame-Cache: %1$s</string>
+    <string name="settings_cache_hint">Kann jederzeit geleert werden; gespeicherte Room-Projekte und Exporte bleiben erhalten.</string>
+    <string name="settings_cache_cleared">%1$s temporärer Vorschau-Cache geleert.</string>
+    <string name="settings_cache_clean">Temporärer Vorschau-Cache ist bereits sauber.</string>
+    <string name="settings_clear_cache">CACHE LEEREN</string>
+    <string name="settings_section_license">KOMMERZIELLE LIZENZ &amp; VERSION</string>
+    <string name="settings_version_line">RORN Studio v%1$s (Build %2$d)</string>
+    <string name="settings_license_body">Copyright (c) 2026 RORN Studio. Proprietäre Closed-Source-Software. Basiert ausschließlich auf Apache-2.0 / MIT / BSD und offiziellen Android / Media3 Bibliotheken.</string>
+
+    <!-- Daily Reminder Notification -->
+    <string name="notification_channel_name">Tägliche Studio-Erinnerung</string>
+    <string name="notification_channel_desc">Optionale tägliche Nachmittagserinnerung (15:00–16:00 Uhr Lokalzeit)</string>
+    <string name="notification_daily_title">RORN Studio</string>
+    <string name="notification_daily_body">Bereit, deinen Videoschnitt fortzusetzen oder neu zu starten?</string>
+
+    <!-- Editor Screen & Recovery -->
+    <string name="editor_missing_media_title">FEHLENDE CLIP-MEDIEN (%1$d)</string>
+    <string name="editor_missing_media_body">\'%1$s\' konnte nicht gelesen werden. Verknüpfe eine lokale Datei neu oder entferne diesen Clip.</string>
+    <string name="editor_recheck">ERNEUT PRÜFEN</string>
+    <string name="editor_remove_clip">CLIP ENTFERNEN</string>
+    <string name="editor_relink_media">NEU VERKNÜPFEN</string>
+    <string name="editor_saving">SPEICHERT</string>
+    <string name="editor_saved">GESPEICHERT</string>
+    <string name="editor_recovered_checkpoint">WIEDERHERGESTELLTER PUNKT · ZUM SCHLIESSEN TIPPEN</string>
+    <string name="editor_relink_unreadable">Ausgewählte Datei konnte nicht geöffnet werden. Wähle ein lesbares Video oder Bild.</string>
+
+    <!-- Neon Preview Rail & Transport & Timeline -->
+    <string name="rail_home">START</string>
+    <string name="rail_theme">DESIGN</string>
+    <string name="rail_play">PLAY</string>
+    <string name="rail_pause">PAUSE</string>
+    <string name="rail_proxy_auto">PRX:A</string>
+    <string name="rail_proxy_on">PRX:AN</string>
+    <string name="rail_proxy_off">PRX:AUS</string>
+    <string name="rail_ab">A/B</string>
+    <string name="rail_looks">LOOKS</string>
+    <string name="rail_trans">ÜBERG</string>
+    <string name="rail_text">TEXT</string>
+    <string name="rail_nudge">FEIN</string>
+    <string name="rail_lock">SPERR</string>
+    <string name="rail_free">FREI</string>
+    <string name="rail_snap">RAST</string>
+    <string name="rail_export">EXPORT</string>
+    <string name="rail_dock">DOCK</string>
+    <string name="rail_max">MAX</string>
+    <string name="transport_mark">MARK</string>
+    <string name="transport_in">IN</string>
+    <string name="transport_out">OUT</string>
+    <string name="transport_loop">LOOP</string>
+    <string name="timeline_ripple_on">RIPPLE: AN</string>
+    <string name="timeline_ripple_gap">RIPPLE: LÜCKE</string>
+    <string name="timeline_split">TEILEN</string>
+    <string name="timeline_freeze">STAND</string>
+    <string name="timeline_snap_img">FOTO</string>
+    <string name="timeline_move_left">◀ CLIP</string>
+    <string name="timeline_move_right">CLIP ▶</string>
+    <string name="timeline_delete">LÖSCHEN</string>
+    <string name="timeline_prev_mk">◀ MK</string>
+    <string name="timeline_next_mk">MK ▶</string>
+
+    <!-- Preview Stage HUD -->
+    <string name="preview_tier_proxy_gen">PROXY…</string>
+    <string name="preview_tier_proxy">PROXY</string>
+    <string name="preview_tier_scrub">SCRUB 0.65x</string>
+    <string name="preview_tier_live">LIVE 0.85x</string>
+    <string name="preview_tier_orig_hd">ORIG HD</string>
+    <string name="preview_tier_hd">HD 1.0x</string>
+    <string name="preview_bypass_badge">ORIGINAL · BYPASS</string>
+    <string name="preview_split_raw">RAW</string>
+    <string name="preview_split_ab">A/B %1$d%%</string>
+    <string name="preview_split_after">NACHHER</string>
+
+    <!-- Looks / LUT Overlay -->
+    <string name="look_category_all">Alle</string>
+    <string name="look_category_cinema">Kino</string>
+    <string name="look_category_film">Film</string>
+    <string name="look_category_vintage">Vintage</string>
+    <string name="look_tag_natural">Natürlich</string>
+    <string name="look_preset_original">Original</string>
+    <string name="look_preset_rec709">Rec.709 Natürlich</string>
+    <string name="look_preset_teal_orange">Teal &amp; Orange</string>
+    <string name="look_preset_night_steel">Nachtstahl</string>
+    <string name="look_preset_cyber_neon">Cyber Neon</string>
+    <string name="look_preset_kodak_2383">Kodak 2383 Print</string>
+    <string name="look_preset_fuji_eterna">Fuji Eterna Soft</string>
+    <string name="look_preset_warm_sepia">Warmes Sepia 1978</string>
+    <string name="look_preset_faded_16mm">Matte 16mm</string>
+    <string name="look_ab_wipe">A/B WISCH</string>
+    <string name="look_hold_bypass">HALTEN: BYPASS</string>
+    <string name="look_original_active">ORIGINAL</string>
+    <string name="look_strength">STÄRKE</string>
+
+    <!-- Transition Editor Overlay -->
+    <string name="trans_header">ÜBERGANG · %1$s</string>
+    <string name="trans_timing_summary">EIN %1$d · HALTEN %2$d · AUS %3$dms</string>
+    <string name="trans_in_style">EIN-STIL: %1$s ↻</string>
+    <string name="trans_out_style">AUS-STIL: %1$s ↻</string>
+    <string name="trans_label_in">EIN %1$dms</string>
+    <string name="trans_label_hold">HALT %1$dms</string>
+    <string name="trans_label_out">AUS %1$dms</string>
+    <string name="trans_phase_match_main">Wie Haupt</string>
+    <string name="trans_type_cut">Schnitt</string>
+    <string name="trans_type_dissolve">Blende</string>
+    <string name="trans_type_dip_black">Schwarz</string>
+    <string name="trans_type_dip_cyan">Cyan</string>
+    <string name="trans_type_slide_left">Schub L</string>
+    <string name="trans_type_slide_right">Schub R</string>
+    <string name="trans_type_slide_up">Schub O</string>
+    <string name="trans_type_slide_down">Schub U</string>
+    <string name="trans_type_push">Stoß</string>
+    <string name="trans_type_wipe_h">Wisch H</string>
+    <string name="trans_type_wipe_v">Wisch V</string>
+    <string name="trans_type_wipe_diag">Wisch Diag</string>
+    <string name="trans_type_zoom_in">Zoom Rein</string>
+    <string name="trans_type_zoom_out">Zoom Raus</string>
+    <string name="trans_type_spin_whip">Dreh-Whip</string>
+    <string name="trans_type_glitch_flash">Glitch-Blitz</string>
+    <string name="trans_easing_linear">Linear</string>
+    <string name="trans_easing_ease_in">Sanft Ein</string>
+    <string name="trans_easing_ease_out">Sanft Aus</string>
+    <string name="trans_easing_ease_in_out">Sanft E/A</string>
+    <string name="trans_easing_snappy">Zackig</string>
+
+    <!-- Text Fonts & Styles Overlay -->
+    <string name="text_editor_title">TEXT-SCHRIFTEN &amp; STILE</string>
+    <string name="text_editor_add">+ TEXT</string>
+    <string name="text_editor_empty_hint">Tippe auf + TEXT oder wähle eine Textebene auf der Timeline aus.</string>
+    <string name="text_align_short_left">L</string>
+    <string name="text_align_short_center">M</string>
+    <string name="text_align_short_right">R</string>
+    <string name="text_pill_stroke">KONTUR</string>
+    <string name="text_pill_glow">LEUCHTEN</string>
+    <string name="text_pill_pill">HINTERGR</string>
+    <string name="text_size_fmt">GRÖSSE %1$d</string>
+    <string name="text_track_fmt">ABSTAND %1$d</string>
+    <string name="font_clean_sans">Sans Klar</string>
+    <string name="font_bold_display">Display Fett</string>
+    <string name="font_condensed_cinema">Kino Schmal</string>
+    <string name="font_mono_tech">Mono Tech</string>
+    <string name="font_serif_editorial">Serif Edit</string>
+    <string name="font_neon_italic">Neon Kursiv</string>
+
+    <!-- Export Overlay -->
+    <string name="export_title">OFFLINE MEDIA3-EXPORT</string>
+    <string name="export_button_fmt">EXPORT %1$s</string>
+    <string name="export_rendering_fmt">RENDERN %1$s · %2$d%%</string>
+    <string name="export_saved_fmt">GESPEICHERT: %1$s</string>
+    <string name="export_low_storage_fmt">WENIG SPEICHER · Benötigt ~%1$s, nur %2$s frei.</string>
+    <string name="export_use_fast_draft">SCHNELL-ENTWURF NUTZEN</string>
+    <string name="export_profile_fast_draft">Schnell-Entwurf</string>
+    <string name="export_profile_fast_draft_sub">720p · 30fps · 4.5 Mbps H.264</string>
+    <string name="export_profile_balanced_1080p">Ausgewogen 1080p</string>
+    <string name="export_profile_balanced_1080p_sub">1080p · 30fps · 12 Mbps H.264</string>
+    <string name="export_profile_high_quality">Hohe Qualität</string>
+    <string name="export_profile_high_quality_sub">2160p · 60fps · 28 Mbps HEVC</string>
+    <string name="export_error_no_clips">Keine Timeline-Clips zum Exportieren vorhanden.</string>
+    <string name="export_error_missing_media">Quelldatei für \'%1$s\' fehlt. Vor dem Export neu verknüpfen oder entfernen.</string>
+</resources>

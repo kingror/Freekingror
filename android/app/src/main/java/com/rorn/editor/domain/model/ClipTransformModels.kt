@@ -82,6 +82,8 @@ data class SnapGuideState(
 }
 
 enum class PreviewResolutionTier(val scaleMultiplier: Float, val maxLongEdgePx: Int) {
+    /** Ultra-fast draft proxy scrub/play tier for zero-hitch pacing on 4K or low-RAM devices. */
+    PROXY_DRAFT(scaleMultiplier = 0.50f, maxLongEdgePx = 640),
     /** Fast scrub / drag / pinch tier for smooth 60fps feedback on mid/low-end GPUs. */
     INTERACTIVE(scaleMultiplier = 0.65f, maxLongEdgePx = 854),
     /** Real-time multi-track playback tier balancing sharpness and thermal budget. */
@@ -89,6 +91,20 @@ enum class PreviewResolutionTier(val scaleMultiplier: Float, val maxLongEdgePx: 
     /** Paused / settled full-clarity inspection tier. */
     FULL_HD(scaleMultiplier = 1.0f, maxLongEdgePx = 1280),
 }
+
+enum class ProxyMode(val label: String) {
+    OFF("ORIG"),
+    AUTO_DRAFT("PROXY AUTO"),
+    FORCE_PROXY("PROXY ON"),
+}
+
+/**
+ * Ephemeral non-destructive Before (Raw) vs After (Grade + Transform + Transition) A/B comparison state.
+ */
+data class SplitWipeState(
+    val enabled: Boolean = false,
+    val positionFraction: Float = 0.5f,
+)
 
 data class PreviewLayerSpec(
     val clipId: String,
@@ -101,9 +117,36 @@ data class PreviewLayerSpec(
     val sourceOffsetMs: Long,
     val mediaAspectRatio: Float,
     val transform: NormalizedTransform,
+    val proxyUri: String? = null,
+    val isFreezeFrame: Boolean = false,
+    val snapshotUri: String? = null,
+    val transition: ClipTransitionSpec = ClipTransitionSpec.NONE,
+    val textOverlay: TextOverlayStyle? = null,
 ) {
     val endMs: Long get() = startMs + durationMs
+    val isTextLayer: Boolean get() = textOverlay != null
+
+    fun resolvePlaybackUri(proxyMode: ProxyMode): String {
+        if (isFreezeFrame && !snapshotUri.isNullOrBlank()) return snapshotUri
+        return when (proxyMode) {
+            ProxyMode.OFF -> mediaUri
+            ProxyMode.AUTO_DRAFT, ProxyMode.FORCE_PROXY -> proxyUri?.takeIf { it.isNotBlank() } ?: mediaUri
+        }
+    }
 }
+
+/**
+ * Captured still reference snapshot or freeze-frame asset persisted in Room DB.
+ */
+data class FrameSnapshot(
+    val id: String,
+    val projectId: String,
+    val timestampMs: Long,
+    val imageUri: String,
+    val label: String,
+    val aspectRatio: Float = 16f / 9f,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
 
 data class SnapMutationResult(
     val transform: NormalizedTransform,
@@ -142,6 +185,7 @@ data class ProjectEditorMetadata(
     val presetIntensity: Float = 1f,
     val rippleModeEnabled: Boolean = true,
     val loopRegion: LoopRegion = LoopRegion(),
+    val proxyMode: ProxyMode = ProxyMode.AUTO_DRAFT,
     val lastSavedRevision: Long = 0L,
     val lastSavedAtMs: Long = 0L,
 )

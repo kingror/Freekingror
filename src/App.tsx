@@ -152,14 +152,20 @@ import {
   shouldEmitThrottledFrame,
   shouldRunThrottledAudioSync,
 } from './engine/previewPerformance';
+import {
+  getStudioLanguageOption,
+  loadSavedStudioLanguage,
+  loadSavedStudioTheme,
+  saveStudioLanguage,
+  saveStudioTheme,
+  type StudioLanguageId,
+  type StudioThemeId,
+} from './engine/studioPreferences';
 import { AutoPermissionPopup } from './components/AutoPermissionPopup';
 import { WatermarkAdModal } from './components/WatermarkAdModal';
 import {
   getWatermarkSettings,
   getWatermarkStatus,
-  prepareCustomWatermarkDataUrl,
-  resetCustomWatermarkImage,
-  saveWatermarkSettings,
   setWatermarkEnabled,
   unlockWatermarkRemovalViaAd,
   type WatermarkSettings,
@@ -266,36 +272,34 @@ export default function App() {
     useState<SequentialPermissionQueueState | null>(null);
   const lastAudioSyncMsRef = useRef<number>(0);
   const lastAudioSyncModeRef = useRef<string>('');
+  const [studioTheme, setStudioTheme] = useState<StudioThemeId>(() => loadSavedStudioTheme());
+  const [studioLanguage, setStudioLanguage] = useState<StudioLanguageId>(() =>
+    loadSavedStudioLanguage()
+  );
+
+  const handleChangeStudioTheme = useCallback((nextTheme: StudioThemeId) => {
+    setStudioTheme(saveStudioTheme(nextTheme));
+  }, []);
+
+  const handleChangeStudioLanguage = useCallback((nextLang: StudioLanguageId) => {
+    setStudioLanguage(saveStudioLanguage(nextLang));
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const langOpt = getStudioLanguageOption(studioLanguage);
+    document.documentElement.dataset.rornTheme = studioTheme;
+    document.documentElement.lang = langOpt.id;
+    document.documentElement.dir = langOpt.dir;
+  }, [studioTheme, studioLanguage]);
+
   const initialWatermark = useMemo(() => getWatermarkStatus(), []);
   const [watermarkUnlocked, setWatermarkUnlocked] = useState(initialWatermark.unlocked);
   const [showWatermark, setShowWatermark] = useState(initialWatermark.watermarkEnabled);
   const [watermarkAdModalOpen, setWatermarkAdModalOpen] = useState(false);
-  const [watermarkSettings, setWatermarkSettings] = useState<WatermarkSettings>(() =>
+  const [watermarkSettings] = useState<WatermarkSettings>(() =>
     getWatermarkSettings()
   );
-
-  const handleUpdateWatermarkSettings = useCallback((patch: Partial<WatermarkSettings>) => {
-    setWatermarkSettings(saveWatermarkSettings(patch));
-  }, []);
-
-  const handleUploadCustomWatermark = useCallback(async (file: File) => {
-    const { dataUrl, fileName } = await prepareCustomWatermarkDataUrl(file);
-    setWatermarkSettings(
-      saveWatermarkSettings({
-        customImageDataUrl: dataUrl,
-        customImageName: fileName,
-      })
-    );
-  }, []);
-
-  const handleResetCustomWatermark = useCallback(() => {
-    setWatermarkSettings(resetCustomWatermarkImage());
-  }, []);
-
-  const handleOpenWatermarkSettings = useCallback(() => {
-    setSettingsInitialTab('watermark');
-    setSettingsModalOpen(true);
-  }, []);
 
   const handleRequestWatermarkAction = useCallback(() => {
     const current = getWatermarkStatus();
@@ -2592,6 +2596,10 @@ export default function App() {
         <HomeScreen
           projects={savedProjects}
           archivedProjects={archivedProjects}
+          studioTheme={studioTheme}
+          studioLanguage={studioLanguage}
+          onChangeTheme={handleChangeStudioTheme}
+          onChangeLanguage={handleChangeStudioLanguage}
           onCreateNew={handleCreateNewProject}
           onCreateFromTemplate={handleCreateFromTemplate}
           onOpenProject={handleOpenProject}
@@ -2614,6 +2622,10 @@ export default function App() {
           open={settingsModalOpen}
           initialTab={settingsInitialTab}
           onClose={() => setSettingsModalOpen(false)}
+          studioTheme={studioTheme}
+          studioLanguage={studioLanguage}
+          onChangeTheme={handleChangeStudioTheme}
+          onChangeLanguage={handleChangeStudioLanguage}
           assets={assets}
           mediaCacheStats={
             cacheRef.current?.getCacheStats() ?? {
@@ -2631,13 +2643,6 @@ export default function App() {
             clearAutoSaveSnapshots();
             setAutoSaveSnapshots([]);
           }}
-          watermarkSettings={watermarkSettings}
-          showWatermark={showWatermark}
-          watermarkUnlocked={watermarkUnlocked}
-          onUpdateWatermarkSettings={handleUpdateWatermarkSettings}
-          onUploadCustomWatermark={handleUploadCustomWatermark}
-          onResetCustomWatermark={handleResetCustomWatermark}
-          onRequestWatermarkAction={handleRequestWatermarkAction}
         />
         <ButtonNameHint />
         <OfflineIndicator />
@@ -2659,6 +2664,9 @@ export default function App() {
 
   return (
     <div
+      data-rorn-theme={studioTheme}
+      dir={getStudioLanguageOption(studioLanguage).dir}
+      lang={studioLanguage}
       className="h-[100dvh] w-full flex flex-col bg-[#090A0D] text-[#F3F4F6] overflow-hidden"
       data-playing={isPlaying ? 'true' : 'false'}
     >
@@ -2724,159 +2732,163 @@ export default function App() {
           ))}
         </nav>
 
-        <PreviewStage
-          playhead={playhead}
-          totalDuration={totalDuration}
-          isPlaying={isPlaying}
-          playbackRate={playbackRate}
-          loopEnabled={loopEnabled}
-          aspectRatio={aspectRatio}
-          clips={clips}
+        {/* Keep video preview canvas strictly LTR so touch transforms & gizmos stay accurate in RTL locales */}
+        <div dir="ltr" className="contents">
+          <PreviewStage
+            playhead={playhead}
+            totalDuration={totalDuration}
+            isPlaying={isPlaying}
+            playbackRate={playbackRate}
+            loopEnabled={loopEnabled}
+            aspectRatio={aspectRatio}
+            clips={clips}
+            tracks={tracks}
+            groups={groups}
+            assets={assets}
+            cache={cacheRef.current}
+            selectedClip={selectedClip}
+            eyedropperActive={eyedropperActive}
+            showSafeMargins={showSafeMargins}
+            showScopes={showScopes}
+            previewExpanded={previewExpanded}
+            onTogglePreviewExpanded={() => setPreviewExpanded((v) => !v)}
+            getLiveAudioLevels={handleGetLiveAudioLevels}
+            onTogglePlay={() => setIsPlaying((p) => !p)}
+            onChangePlaybackRate={setPlaybackRate}
+            onToggleLoop={() => setLoopEnabled((v) => !v)}
+            onSeek={handleSeek}
+            onToggleSafeMargins={() => setShowSafeMargins((v) => !v)}
+            onToggleScopes={() => setShowScopes((v) => !v)}
+            onSplitAtPlayhead={handleSplitAtPlayhead}
+            onSelectClip={(id) => {
+              selectSingleClip(id);
+              setNormalizeStatusMessage(null);
+            }}
+            onOpenTextEditor={(id) => {
+              selectSingleClip(id);
+              setLeftTab('titles');
+              if (previewExpanded || (typeof window !== 'undefined' && window.innerWidth < 1024)) {
+                setMobileSheet('vault');
+              }
+            }}
+            onOpenEmojiEditor={(id) => {
+              selectSingleClip(id);
+              setLeftTab('emoji');
+              if (previewExpanded || (typeof window !== 'undefined' && window.innerWidth < 1024)) {
+                setMobileSheet('vault');
+              }
+            }}
+            onTransformSelectedClip={handleTransformSelectedClip}
+            onCommitClipHistory={handleCommitClipHistory}
+            onPickChromaColor={handlePickChromaColor}
+            onCancelEyedropper={() => setEyedropperActive(false)}
+            previewLutOverride={previewLutOverride}
+            previewTransitionOverride={previewTransitionOverride}
+            onApplyLut={(lutId) => {
+              if (!selectedClip) return;
+              handleUpdateClip(selectedClip.id, (p) => ({
+                ...p,
+                colorGrade: { ...p.colorGrade, lutId },
+              }));
+            }}
+            onPreviewLutHover={setHoveredLutId}
+            onApplyVfx={(key: keyof VfxConfig, intensity: number) => {
+              if (!selectedClip) return;
+              handleUpdateClip(selectedClip.id, (p) => ({
+                ...p,
+                vfx: { ...(p.vfx ?? DEFAULT_VFX), [key]: intensity },
+              }));
+            }}
+            onResetColorGrade={() => {
+              if (!selectedClip) return;
+              handleUpdateClip(selectedClip.id, (p) => ({
+                ...p,
+                colorGrade: { ...DEFAULT_COLOR_GRADE },
+              }));
+            }}
+            preferProxy={proxyPlaybackEnabled}
+            showWatermark={showWatermark}
+            watermarkUnlocked={watermarkUnlocked}
+            watermarkSettings={watermarkSettings}
+            onRequestWatermarkAction={handleRequestWatermarkAction}
+            captureThumbnailRef={stageThumbnailRef}
+          />
+        </div>
+      </main>
+
+      {/* Multi-Track Timeline (strictly LTR chronological playback & scrubbing in RTL locales) */}
+      <div dir="ltr" className="contents">
+        <TimelinePanel
+          compactMode={previewExpanded}
           tracks={tracks}
+          clips={clips}
           groups={groups}
           assets={assets}
-          cache={cacheRef.current}
-          selectedClip={selectedClip}
-          eyedropperActive={eyedropperActive}
-          showSafeMargins={showSafeMargins}
-          showScopes={showScopes}
-          previewExpanded={previewExpanded}
-          onTogglePreviewExpanded={() => setPreviewExpanded((v) => !v)}
-          getLiveAudioLevels={handleGetLiveAudioLevels}
-          onTogglePlay={() => setIsPlaying((p) => !p)}
-          onChangePlaybackRate={setPlaybackRate}
-          onToggleLoop={() => setLoopEnabled((v) => !v)}
-          onSeek={handleSeek}
-          onToggleSafeMargins={() => setShowSafeMargins((v) => !v)}
-          onToggleScopes={() => setShowScopes((v) => !v)}
-          onSplitAtPlayhead={handleSplitAtPlayhead}
+          markers={markers}
+          selectedClipId={selectedClipId}
+          selectedClipIds={selectedClipIds}
+          playhead={playhead}
+          totalDuration={totalDuration}
+          zoomPxPerSec={zoomPxPerSec}
+          snapEnabled={snapEnabled}
+          gridSnapEnabled={gridSnapEnabled}
+          beatSnapEnabled={beatSnapEnabled}
+          rippleEnabled={rippleEnabled}
           onSelectClip={(id) => {
             selectSingleClip(id);
             setNormalizeStatusMessage(null);
           }}
-          onOpenTextEditor={(id) => {
-            selectSingleClip(id);
-            setLeftTab('titles');
-            if (previewExpanded || (typeof window !== 'undefined' && window.innerWidth < 1024)) {
-              setMobileSheet('vault');
-            }
+          onSelectClips={handleSelectClips}
+          onSeek={handleSeek}
+          onZoomChange={setZoomPxPerSec}
+          onToggleSnap={() => setSnapEnabled((s) => !s)}
+          onToggleGridSnap={() => setGridSnapEnabled((g) => !g)}
+          onToggleBeatSnap={handleToggleBeatSnap}
+          onToggleRipple={() => setRippleEnabled((r) => !r)}
+          onToggleTrackFlag={handleToggleTrackFlag}
+          onLockOtherTracks={handleLockOtherTracks}
+          onOpenAddMedia={(mode) => setAddMediaModal({ open: true, mode })}
+          onDeleteTrack={handleDeleteTrack}
+          onAddMarker={handleAddMarker}
+          onAutoBeatMarkers={handleAutoBeatMarkers}
+          onRemoveMarker={handleRemoveMarker}
+          onCompactGaps={handleCompactGaps}
+          onMoveClip={handleMoveClip}
+          onMoveSelectedClips={handleMoveSelectedClips}
+          onTrimClip={handleTrimClip}
+          onChangeClipFade={handleChangeClipFade}
+          onCommitDragHistory={handleCommitClipHistory}
+          onNudgeClip={handleNudgeClip}
+          onSplitClip={handleSplitAtPlayhead}
+          onDuplicateClip={handleDuplicateClip}
+          onDeleteClip={handleDeleteClip}
+          onDropAsset={handleDropAsset}
+          onDropFiles={(files, trackId, startTime) => handleImportFiles(files, trackId, startTime)}
+          onDropTransitionOnSeam={handleApplyTransitionToSeam}
+          onOpenTransitionLibraryForSeam={(seam) => {
+            setActiveSeamId(seam.id);
+            selectSingleClip(seam.rightClipId);
+            setTransitionLibraryOpen(true);
           }}
-          onOpenEmojiEditor={(id) => {
-            selectSingleClip(id);
-            setLeftTab('emoji');
-            if (previewExpanded || (typeof window !== 'undefined' && window.innerWidth < 1024)) {
-              setMobileSheet('vault');
-            }
-          }}
-          onTransformSelectedClip={handleTransformSelectedClip}
-          onCommitClipHistory={handleCommitClipHistory}
-          onPickChromaColor={handlePickChromaColor}
-          onCancelEyedropper={() => setEyedropperActive(false)}
-          previewLutOverride={previewLutOverride}
-          previewTransitionOverride={previewTransitionOverride}
-          onApplyLut={(lutId) => {
-            if (!selectedClip) return;
-            handleUpdateClip(selectedClip.id, (p) => ({
-              ...p,
-              colorGrade: { ...p.colorGrade, lutId },
-            }));
-          }}
-          onPreviewLutHover={setHoveredLutId}
-          onApplyVfx={(key: keyof VfxConfig, intensity: number) => {
-            if (!selectedClip) return;
-            handleUpdateClip(selectedClip.id, (p) => ({
-              ...p,
-              vfx: { ...(p.vfx ?? DEFAULT_VFX), [key]: intensity },
-            }));
-          }}
-          onResetColorGrade={() => {
-            if (!selectedClip) return;
-            handleUpdateClip(selectedClip.id, (p) => ({
-              ...p,
-              colorGrade: { ...DEFAULT_COLOR_GRADE },
-            }));
-          }}
-          preferProxy={proxyPlaybackEnabled}
-          showWatermark={showWatermark}
-          watermarkUnlocked={watermarkUnlocked}
-          watermarkSettings={watermarkSettings}
-          onRequestWatermarkAction={handleRequestWatermarkAction}
-          onOpenWatermarkSettings={handleOpenWatermarkSettings}
-          captureThumbnailRef={stageThumbnailRef}
+          isDraggingTransitionFromLibrary={isDraggingTransition}
+          mixerOpen={audioMixerOpen}
+          onToggleMixer={() => setAudioMixerOpen((v) => !v)}
+          masterVolumePct={masterVolumePct}
+          masterMuted={masterMuted}
+          isPlaying={isPlaying}
+          getLiveAudioLevels={handleGetLiveAudioLevels}
+          onChangeTrackVolume={handleChangeTrackVolume}
+          onChangeTrackPan={handleChangeTrackPan}
+          onCommitTracksHistory={handleCommitTracksHistory}
+          onChangeMasterVolume={setMasterVolumePct}
+          onToggleMasterMute={() => setMasterMuted((m) => !m)}
+          onAddAudioTrack={() => handleAddTrack('audio')}
+          onAddTrack={handleAddTrack}
+          onResetMix={handleResetMix}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
         />
-      </main>
-
-      {/* Multi-Track Timeline */}
-      <TimelinePanel
-        compactMode={previewExpanded}
-        tracks={tracks}
-        clips={clips}
-        groups={groups}
-        assets={assets}
-        markers={markers}
-        selectedClipId={selectedClipId}
-        selectedClipIds={selectedClipIds}
-        playhead={playhead}
-        totalDuration={totalDuration}
-        zoomPxPerSec={zoomPxPerSec}
-        snapEnabled={snapEnabled}
-        gridSnapEnabled={gridSnapEnabled}
-        beatSnapEnabled={beatSnapEnabled}
-        rippleEnabled={rippleEnabled}
-        onSelectClip={(id) => {
-          selectSingleClip(id);
-          setNormalizeStatusMessage(null);
-        }}
-        onSelectClips={handleSelectClips}
-        onSeek={handleSeek}
-        onZoomChange={setZoomPxPerSec}
-        onToggleSnap={() => setSnapEnabled((s) => !s)}
-        onToggleGridSnap={() => setGridSnapEnabled((g) => !g)}
-        onToggleBeatSnap={handleToggleBeatSnap}
-        onToggleRipple={() => setRippleEnabled((r) => !r)}
-        onToggleTrackFlag={handleToggleTrackFlag}
-        onLockOtherTracks={handleLockOtherTracks}
-        onOpenAddMedia={(mode) => setAddMediaModal({ open: true, mode })}
-        onDeleteTrack={handleDeleteTrack}
-        onAddMarker={handleAddMarker}
-        onAutoBeatMarkers={handleAutoBeatMarkers}
-        onRemoveMarker={handleRemoveMarker}
-        onCompactGaps={handleCompactGaps}
-        onMoveClip={handleMoveClip}
-        onMoveSelectedClips={handleMoveSelectedClips}
-        onTrimClip={handleTrimClip}
-        onChangeClipFade={handleChangeClipFade}
-        onCommitDragHistory={handleCommitClipHistory}
-        onNudgeClip={handleNudgeClip}
-        onSplitClip={handleSplitAtPlayhead}
-        onDuplicateClip={handleDuplicateClip}
-        onDeleteClip={handleDeleteClip}
-        onDropAsset={handleDropAsset}
-        onDropFiles={(files, trackId, startTime) => handleImportFiles(files, trackId, startTime)}
-        onDropTransitionOnSeam={handleApplyTransitionToSeam}
-        onOpenTransitionLibraryForSeam={(seam) => {
-          setActiveSeamId(seam.id);
-          selectSingleClip(seam.rightClipId);
-          setTransitionLibraryOpen(true);
-        }}
-        isDraggingTransitionFromLibrary={isDraggingTransition}
-        mixerOpen={audioMixerOpen}
-        onToggleMixer={() => setAudioMixerOpen((v) => !v)}
-        masterVolumePct={masterVolumePct}
-        masterMuted={masterMuted}
-        isPlaying={isPlaying}
-        getLiveAudioLevels={handleGetLiveAudioLevels}
-        onChangeTrackVolume={handleChangeTrackVolume}
-        onChangeTrackPan={handleChangeTrackPan}
-        onCommitTracksHistory={handleCommitTracksHistory}
-        onChangeMasterVolume={setMasterVolumePct}
-        onToggleMasterMute={() => setMasterMuted((m) => !m)}
-        onAddAudioTrack={() => handleAddTrack('audio')}
-        onAddTrack={handleAddTrack}
-        onResetMix={handleResetMix}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-      />
+      </div>
 
       {/* Android Mobile Thumb-Zone Bottom Dock (< lg, portrait/tall screens) */}
       <nav
@@ -3072,6 +3084,10 @@ export default function App() {
         open={settingsModalOpen}
         initialTab={settingsInitialTab}
         onClose={() => setSettingsModalOpen(false)}
+        studioTheme={studioTheme}
+        studioLanguage={studioLanguage}
+        onChangeTheme={handleChangeStudioTheme}
+        onChangeLanguage={handleChangeStudioLanguage}
         assets={assets}
         mediaCacheStats={
           cacheRef.current?.getCacheStats() ?? {
@@ -3089,13 +3105,6 @@ export default function App() {
           clearAutoSaveSnapshots();
           setAutoSaveSnapshots([]);
         }}
-        watermarkSettings={watermarkSettings}
-        showWatermark={showWatermark}
-        watermarkUnlocked={watermarkUnlocked}
-        onUpdateWatermarkSettings={handleUpdateWatermarkSettings}
-        onUploadCustomWatermark={handleUploadCustomWatermark}
-        onResetCustomWatermark={handleResetCustomWatermark}
-        onRequestWatermarkAction={handleRequestWatermarkAction}
       />
       <ExportModal
         open={exportModalOpen}
@@ -3111,7 +3120,6 @@ export default function App() {
         watermarkUnlocked={watermarkUnlocked}
         watermarkSettings={watermarkSettings}
         onRequestWatermarkAction={handleRequestWatermarkAction}
-        onOpenWatermarkSettings={handleOpenWatermarkSettings}
         onSaveToGallery={(res: ExportResult, adUnitId: string, renderedAspectRatio?: AspectRatio) => {
           setExportedCount((c) => {
             const next = c + 1;

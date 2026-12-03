@@ -114,7 +114,8 @@ object CoordinateMapper {
     /**
      * Scales a clip when dragging one of the 4 neon corner handles.
      * - If [NormalizedTransform.aspectLocked] is true, scales [scaleX] and [scaleY] proportionally.
-     * - If unlocked, adjusts [scaleX] and [scaleY] independently along the clip's local axes.
+     * - If unlocked, adjusts [scaleX] and [scaleY] independently along the clip's local axes
+     *   without exploding when pointer passes near a local axis.
      */
     fun applyCornerResize(
         current: NormalizedTransform,
@@ -128,18 +129,19 @@ object CoordinateMapper {
         val cy = viewport.centerYPx + current.y * viewport.heightPx
 
         if (current.aspectLocked) {
-            val startDist = max(16f, hypot(startPointerXPx - cx, startPointerYPx - cy))
-            val curDist = max(16f, hypot(pointerXPx - cx, pointerYPx - cy))
-            val ratio = curDist / startDist
+            val startDist = max(24f, hypot(startPointerXPx - cx, startPointerYPx - cy))
+            val curDist = max(24f, hypot(pointerXPx - cx, pointerYPx - cy))
+            val ratio = (curDist / startDist).coerceIn(0.5f, 2.0f)
             val nextScaleX = clampScale(current.scaleX * ratio)
-            val nextScaleY = clampScale(current.scaleY * ratio)
+            val actualRatio = if (current.scaleX > 0.001f) nextScaleX / current.scaleX else 1f
+            val nextScaleY = clampScale(current.scaleY * actualRatio)
             return SnapMutationResult(
                 transform = current.copy(scaleX = nextScaleX, scaleY = nextScaleY),
                 guides = SnapGuideState.NONE,
             )
         }
 
-        // Non-uniform resize along rotated clip axes
+        // Non-uniform resize along rotated clip axes with safe minimum projection denominator
         val rad = Math.toRadians(-current.rotationDeg.toDouble())
         val c = cos(rad).toFloat()
         val s = sin(rad).toFloat()
@@ -149,13 +151,16 @@ object CoordinateMapper {
         val curDx = pointerXPx - cx
         val curDy = pointerYPx - cy
 
-        val startLocalX = max(12f, abs(startDx * c - startDy * s))
-        val startLocalY = max(12f, abs(startDx * s + startDy * c))
-        val curLocalX = max(12f, abs(curDx * c - curDy * s))
-        val curLocalY = max(12f, abs(curDx * s + curDy * c))
+        val minHalfPx = 24f
+        val startLocalX = max(minHalfPx, abs(startDx * c - startDy * s))
+        val startLocalY = max(minHalfPx, abs(startDx * s + startDy * c))
+        val curLocalX = max(minHalfPx, abs(curDx * c - curDy * s))
+        val curLocalY = max(minHalfPx, abs(curDx * s + curDy * c))
 
-        val nextScaleX = clampScale(current.scaleX * (curLocalX / startLocalX))
-        val nextScaleY = clampScale(current.scaleY * (curLocalY / startLocalY))
+        val ratioX = (curLocalX / startLocalX).coerceIn(0.5f, 2.0f)
+        val ratioY = (curLocalY / startLocalY).coerceIn(0.5f, 2.0f)
+        val nextScaleX = clampScale(current.scaleX * ratioX)
+        val nextScaleY = clampScale(current.scaleY * ratioY)
 
         return SnapMutationResult(
             transform = current.copy(scaleX = nextScaleX, scaleY = nextScaleY),
@@ -273,6 +278,19 @@ object CoordinateMapper {
         )
     }
 
+    fun computeAspectFitScale(
+        projectAspectRatio: Float,
+        layerMediaAspectRatio: Float,
+    ): Pair<Float, Float> {
+        val safeProj = max(0.01f, projectAspectRatio)
+        val safeMedia = max(0.01f, layerMediaAspectRatio)
+        return if (safeMedia >= safeProj) {
+            1f to (safeProj / safeMedia)
+        } else {
+            (safeMedia / safeProj) to 1f
+        }
+    }
+
     /**
      * Hit-tests the 4 corner resize handles of the currently selected clip in Compose view pixels.
      */
@@ -281,8 +299,15 @@ object CoordinateMapper {
         touchYPx: Float,
         transform: NormalizedTransform,
         viewport: PreviewViewportFrame,
+        projectAspectRatio: Float = 0f,
+        layerMediaAspectRatio: Float = 0f,
     ): CornerHandle? {
-        val corners = computeScreenCorners(transform, viewport)
+        val corners = computeScreenCorners(
+            transform = transform,
+            viewport = viewport,
+            projectAspectRatio = projectAspectRatio,
+            layerMediaAspectRatio = layerMediaAspectRatio,
+        )
         var best: CornerHandle? = null
         var bestDist = HANDLE_HIT_RADIUS_PX
         for (i in 0 until 4) {
@@ -303,9 +328,18 @@ object CoordinateMapper {
         touchYPx: Float,
         layersTopToBottom: List<PreviewLayerSpec>,
         viewport: PreviewViewportFrame,
+        projectAspectRatio: Float = 0f,
     ): PreviewLayerSpec? {
         for (layer in layersTopToBottom) {
-            if (isPointInsideLayer(touchXPx, touchYPx, layer.transform, viewport)) {
+            if (isPointInsideLayer(
+                    touchXPx = touchXPx,
+                    touchYPx = touchYPx,
+                    transform = layer.transform,
+                    viewport = viewport,
+                    projectAspectRatio = projectAspectRatio,
+                    layerMediaAspectRatio = layer.mediaAspectRatio,
+                )
+            ) {
                 return layer
             }
         }
@@ -317,6 +351,8 @@ object CoordinateMapper {
         touchYPx: Float,
         transform: NormalizedTransform,
         viewport: PreviewViewportFrame,
+        projectAspectRatio: Float = 0f,
+        layerMediaAspectRatio: Float = 0f,
     ): Boolean {
         val cx = viewport.centerXPx + transform.x * viewport.widthPx
         val cy = viewport.centerYPx + transform.y * viewport.heightPx
@@ -327,8 +363,13 @@ object CoordinateMapper {
         val dy = touchYPx - cy
         val localX = dx * c - dy * s
         val localY = dx * s + dy * c
-        val halfW = (viewport.widthPx * transform.scaleX) * 0.5f
-        val halfH = (viewport.heightPx * transform.scaleY) * 0.5f
+        val (fitX, fitY) = if (projectAspectRatio > 0f && layerMediaAspectRatio > 0f) {
+            computeAspectFitScale(projectAspectRatio, layerMediaAspectRatio)
+        } else {
+            1f to 1f
+        }
+        val halfW = (viewport.widthPx * transform.scaleX * fitX) * 0.5f
+        val halfH = (viewport.heightPx * transform.scaleY * fitY) * 0.5f
         return abs(localX) <= halfW && abs(localY) <= halfH
     }
 
@@ -338,11 +379,18 @@ object CoordinateMapper {
     fun computeScreenCorners(
         transform: NormalizedTransform,
         viewport: PreviewViewportFrame,
+        projectAspectRatio: Float = 0f,
+        layerMediaAspectRatio: Float = 0f,
     ): FloatArray {
         val cx = viewport.centerXPx + transform.x * viewport.widthPx
         val cy = viewport.centerYPx + transform.y * viewport.heightPx
-        val hw = (viewport.widthPx * transform.scaleX) * 0.5f
-        val hh = (viewport.heightPx * transform.scaleY) * 0.5f
+        val (fitX, fitY) = if (projectAspectRatio > 0f && layerMediaAspectRatio > 0f) {
+            computeAspectFitScale(projectAspectRatio, layerMediaAspectRatio)
+        } else {
+            1f to 1f
+        }
+        val hw = (viewport.widthPx * transform.scaleX * fitX) * 0.5f
+        val hh = (viewport.heightPx * transform.scaleY * fitY) * 0.5f
         val rad = Math.toRadians(transform.rotationDeg.toDouble())
         val c = cos(rad).toFloat()
         val s = sin(rad).toFloat()
@@ -360,8 +408,9 @@ object CoordinateMapper {
 
     /**
      * Populates a pre-allocated 4x4 column-major OpenGL MVP matrix without allocating arrays.
-     * Note: NDC space spans [-1, +1] (range = 2.0), so normalized [x, y] offsets multiply by 2.0f.
-     * OpenGL Y points UP while screen/Compose Y points DOWN, so Y offset negates cleanly.
+     * Rotation is evaluated in isotropic pixel-proportional space (scale X by [projectAspectRatio],
+     * rotate, then unscale X by 1/[projectAspectRatio]) so rotated clips never shear when
+     * project aspect ratio != 1.0 (e.g., 16:9 or 9:16).
      */
     fun fillOpenGlMvpMatrix(
         outMatrix4x4: FloatArray,
@@ -369,15 +418,8 @@ object CoordinateMapper {
         projectAspectRatio: Float,
         layerMediaAspectRatio: Float,
     ) {
-        val aspectFitX: Float
-        val aspectFitY: Float
-        if (layerMediaAspectRatio >= projectAspectRatio) {
-            aspectFitX = 1f
-            aspectFitY = projectAspectRatio / max(0.01f, layerMediaAspectRatio)
-        } else {
-            aspectFitX = layerMediaAspectRatio / max(0.01f, projectAspectRatio)
-            aspectFitY = 1f
-        }
+        val pAspect = max(0.01f, projectAspectRatio)
+        val (aspectFitX, aspectFitY) = computeAspectFitScale(pAspect, layerMediaAspectRatio)
 
         val sx = transform.scaleX * aspectFitX
         val sy = transform.scaleY * aspectFitY
@@ -388,13 +430,13 @@ object CoordinateMapper {
         val tx = transform.x * 2f
         val ty = -transform.y * 2f
 
-        // Column-major 4x4 matrix: Translate(tx, ty) * RotateZ(rad) * Scale(sx, sy)
+        // Column-major 4x4: T(tx, ty) * S(1/pAspect, 1) * Rz(rad) * S(pAspect, 1) * S(sx, sy)
         outMatrix4x4[0] = c * sx
-        outMatrix4x4[1] = s * sx
+        outMatrix4x4[1] = s * sx * pAspect
         outMatrix4x4[2] = 0f
         outMatrix4x4[3] = 0f
 
-        outMatrix4x4[4] = -s * sy
+        outMatrix4x4[4] = -(s * sy) / pAspect
         outMatrix4x4[5] = c * sy
         outMatrix4x4[6] = 0f
         outMatrix4x4[7] = 0f

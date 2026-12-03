@@ -23,20 +23,26 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rorn.editor.R
 import com.rorn.editor.domain.model.LivePresetOption
 import com.rorn.editor.domain.model.PresetFilterCategory
 import com.rorn.editor.domain.model.StudioPresetCatalog
+import com.rorn.editor.presentation.i18n.labelRes
+import com.rorn.editor.presentation.i18n.presetCategoryTagRes
+import com.rorn.editor.presentation.i18n.presetDisplayNameRes
 import com.rorn.editor.presentation.theme.RornNeonPalette
 import kotlin.math.roundToInt
 
@@ -53,14 +59,22 @@ fun TransparentLiveOptionsOverlay(
     selectedCategory: PresetFilterCategory,
     presetIntensity: Float,
     isBypassing: Boolean,
+    splitWipeEnabled: Boolean = false,
     presets: List<LivePresetOption> = StudioPresetCatalog.PRESETS,
     onSelectCategory: (PresetFilterCategory) -> Unit,
     onSelectPreset: (LivePresetOption) -> Unit,
     onIntensityChanged: (Float) -> Unit,
     onHoldBypassChanged: (Boolean) -> Unit,
+    onToggleSplitWipe: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    DisposableEffect(Unit) {
+        onDispose {
+            onHoldBypassChanged(false)
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -74,7 +88,7 @@ fun TransparentLiveOptionsOverlay(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Header Row: Category Pills + Hold-to-Compare Bypass + Close
+        // Header Row: Category Pills + A/B Wipe + Hold-to-Compare Bypass + Close
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -87,7 +101,7 @@ fun TransparentLiveOptionsOverlay(
                 PresetFilterCategory.entries.forEach { category ->
                     val active = category == selectedCategory
                     Text(
-                        text = category.label.uppercase(),
+                        text = stringResource(category.labelRes()).uppercase(),
                         color = if (active) RornNeonPalette.PureBlack else RornNeonPalette.HudTextPrimary,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
@@ -113,9 +127,29 @@ fun TransparentLiveOptionsOverlay(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Text(
+                    text = stringResource(R.string.look_ab_wipe),
+                    color = if (splitWipeEnabled) RornNeonPalette.PureBlack else RornNeonPalette.NeonBlue,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (splitWipeEnabled) RornNeonPalette.NeonBlue
+                            else RornNeonPalette.PureBlack.copy(alpha = 0.55f),
+                        )
+                        .border(1.dp, RornNeonPalette.NeonBlue.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                        .clickable(onClick = onToggleSplitWipe)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+
                 // Hold-to-compare Original / Bypass pill
                 Text(
-                    text = if (isBypassing) "ORIGINAL" else "HOLD BYPASS",
+                    text = stringResource(
+                        if (isBypassing) R.string.look_original_active
+                        else R.string.look_hold_bypass,
+                    ),
                     color = if (isBypassing) RornNeonPalette.PureBlack else RornNeonPalette.NeonCyan,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
@@ -131,15 +165,18 @@ fun TransparentLiveOptionsOverlay(
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
                                 onHoldBypassChanged(true)
-                                waitForUpOrCancellation()
-                                onHoldBypassChanged(false)
+                                try {
+                                    waitForUpOrCancellation()
+                                } finally {
+                                    onHoldBypassChanged(false)
+                                }
                             }
                         }
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
 
                 Text(
-                    text = "CLOSE",
+                    text = stringResource(R.string.action_close),
                     color = RornNeonPalette.HudTextPrimary,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -165,7 +202,7 @@ fun TransparentLiveOptionsOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "STRENGTH",
+                    text = stringResource(R.string.look_strength),
                     color = RornNeonPalette.NeonBlue,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
@@ -230,7 +267,7 @@ fun TransparentLiveOptionsOverlay(
                             ),
                     ) {
                         Text(
-                            text = preset.category,
+                            text = stringResource(presetCategoryTagRes(preset.id)),
                             color = RornNeonPalette.HudTextPrimary,
                             fontSize = 8.sp,
                             fontFamily = FontFamily.Monospace,
@@ -241,7 +278,7 @@ fun TransparentLiveOptionsOverlay(
                         )
                     }
                     Text(
-                        text = preset.name,
+                        text = stringResource(presetDisplayNameRes(preset.id)),
                         color = if (isSelected) RornNeonPalette.NeonCyan else RornNeonPalette.HudTextPrimary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,

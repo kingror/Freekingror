@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RORN Studio</string>
+
+    <!-- Home Screen -->
+    <string name="home_tagline">استوديو مونتاج بدون إنترنت</string>
+    <string name="home_subtitle_format">Media3 · OpenGL ES · %1$s</string>
+    <string name="home_theme_button_prefix">المظهر</string>
+    <string name="home_language_button">اللغة</string>
+    <string name="home_settings_button">الإعدادات</string>
+    <string name="home_precision_timeline">الخط الزمني الدقيق</string>
+    <string name="home_hero_title">أنشئ وحرر بلا اتصال</string>
+    <string name="home_hero_description">تشغيل Media3 مسرّع بالعتاد، وتدرج ألوان OpenGL فوري، وحفظ Room مدفوع بالتغييرات.</string>
+    <string name="home_new_project">+ مشروع جديد</string>
+    <string name="home_version_footer">الإصدار %1$s · تحرير بدون أي اتصال بالشبكة</string>
+    <string name="home_recent_projects_count">المشاريع الأخيرة (%1$d)</string>
+    <string name="home_local_room_db">قاعدة ROOM المحلية</string>
+    <string name="home_no_projects">لا توجد مشاريع محفوظة بعد. اضغط + مشروع جديد لبدء التحرير.</string>
+    <string name="home_just_created">أُنشئ للتو</string>
+    <string name="home_project_title">مشروع %1$s</string>
+    <string name="home_project_meta">حُفظ %1$s · الفلتر: %2$s</string>
+    <string name="home_open">فتح</string>
+    <string name="home_delete">حذف</string>
+    <string name="home_update_banner">يتوفر تحديث جديد · حدّث خلال %1$dي %2$dس</string>
+    <string name="home_later">لاحقاً</string>
+    <string name="home_update_now">حدّث الآن</string>
+    <string name="home_update_required_title">التحديث مطلوب</string>
+    <string name="home_update_required_body">انتهت مهلة التحديث البالغة 7 أيام. يرجى تحديث RORN Studio إلى الإصدار %1$d على Google Play للمتابعة.</string>
+    <string name="home_update_play">التحديث عبر GOOGLE PLAY</string>
+
+    <!-- Theme & Language Pickers -->
+    <string name="picker_theme_title">اختر مظهر الاستوديو</string>
+    <string name="picker_theme_subtitle">يُطبَّق فوراً ويُحفظ دون اتصال</string>
+    <string name="picker_language_title">اختر لغة التطبيق</string>
+    <string name="picker_language_subtitle">تعريب فوري دون اتصال · تدعم العربية اتجاه RTL بالكامل</string>
+    <string name="picker_rtl_badge">RTL</string>
+    <string name="picker_ltr_badge">LTR</string>
+
+    <!-- Common Actions -->
+    <string name="action_done">تم</string>
+    <string name="action_close">إغلاق</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="action_dismiss">تجاهل</string>
+    <string name="action_retry">إعادة</string>
+
+    <!-- Studio Themes -->
+    <string name="theme_pure_black_name">الأسود الخالص</string>
+    <string name="theme_pure_black_subtitle">#000000 AMOLED · سماوي نيون وأزرق</string>
+    <string name="theme_midnight_slate_name">رمادي منتصف الليل</string>
+    <string name="theme_midnight_slate_subtitle">رمادي داكن · سماوي جليدي وأزرق فولاذي</string>
+    <string name="theme_high_contrast_name">تباين عالٍ</string>
+    <string name="theme_high_contrast_subtitle">أسود داكن · سماوي وأبيض عالي الوضوح</string>
+
+    <!-- Clean Settings Overlay -->
+    <string name="settings_title">إعدادات RORN STUDIO</string>
+    <string name="settings_subtitle">المظهر، اللغة، التذكيرات، التحديثات، الذاكرة المؤقتة والترخيص</string>
+    <string name="settings_section_theme">مظهر التطبيق</string>
+    <string name="settings_section_language">لغة التطبيق</string>
+    <string name="settings_section_reminder">التذكير اليومي</string>
+    <string name="settings_reminder_title">تذكير المساء (3:00 – 4:00 عصراً بالتوقيت المحلي)</string>
+    <string name="settings_reminder_perm_disabled">إذن الإشعارات معطل حالياً في إعدادات النظام.</string>
+    <string name="settings_reminder_desc">يرسل تذكيراً هادئاً واحداً بحد أقصى كل 24 ساعة في الفترة المسائية.</string>
+    <string name="settings_section_updates">حالة التحديثات</string>
+    <string name="settings_update_checking">جارٍ التحقق من الإصدارات على Google Play...</string>
+    <string name="settings_update_uptodate">محدّث · v%1$s (%2$d)</string>
+    <string name="settings_update_downloaded">تم تنزيل التحديث · أعد تشغيل RORN للتثبيت (متبقي %1$dي %2$dس)</string>
+    <string name="settings_update_grace">يتوفر تحديث (الإصدار %1$d) · متبقي %2$dي %3$dس من مهلة 7 أيام</string>
+    <string name="settings_update_mandatory">تحديث إجباري (الإصدار %1$d) · انتهت مهلة 7 أيام</string>
+    <string name="settings_update_note">تُطبَّق التحديثات عبر Google Play مع مهلة غير معطِّلة لمدة 7 أيام.</string>
+    <string name="settings_update_restart">إعادة التشغيل للتثبيت</string>
+    <string name="settings_checking">جارٍ الفحص...</string>
+    <string name="settings_check_now">فحص الآن</string>
+    <string name="settings_section_storage">التخزين والذاكرة المؤقتة</string>
+    <string name="settings_cache_label">ذاكرة البروكسي والإطارات المؤقتة: %1$s</string>
+    <string name="settings_cache_hint">يمكن مسحها بأمان في أي وقت؛ تبقى مشاريع Room والملفات المصدرة محفوظة.</string>
+    <string name="settings_cache_cleared">تم مسح %1$s من ذاكرة المعاينة المؤقتة.</string>
+    <string name="settings_cache_clean">ذاكرة المعاينة المؤقتة نظيفة بالفعل.</string>
+    <string name="settings_clear_cache">مسح الذاكرة المؤقتة</string>
+    <string name="settings_section_license">الترخيص التجاري والإصدار</string>
+    <string name="settings_version_line">RORN Studio v%1$s (البناء %2$d)</string>
+    <string name="settings_license_body">جميع الحقوق محفوظة © 2026 RORN Studio. برنامج تجاري مغلق المصدر. يعمل حصرياً بمكتبات Apache-2.0 / MIT / BSD ومكتبات Android / Media3 الرسمية.</string>
+
+    <!-- Daily Reminder Notification -->
+    <string name="notification_channel_name">تذكير الاستوديو اليومي</string>
+    <string name="notification_channel_desc">تذكير يومي اختياري في فترة العصر (3:00–4:00 عصراً)</string>
+    <string name="notification_daily_title">RORN Studio</string>
+    <string name="notification_daily_body">هل أنت مستعد لمتابعة مونتاج الفيديو أو بدء قص جديد؟</string>
+
+    <!-- Editor Screen & Recovery -->
+    <string name="editor_missing_media_title">وسائط مفقودة (%1$d)</string>
+    <string name="editor_missing_media_body">تعذر قراءة \'%1$s\'. أعد ربط ملف محلي أو احذف المقطع لمتابعة التحرير بأمان.</string>
+    <string name="editor_recheck">إعادة الفحص</string>
+    <string name="editor_remove_clip">حذف المقطع</string>
+    <string name="editor_relink_media">إعادة ربط الوسائط</string>
+    <string name="editor_saving">جارٍ الحفظ</string>
+    <string name="editor_saved">تم الحفظ</string>
+    <string name="editor_recovered_checkpoint">تم استرداد نقطة حفظ · اضغط للإخفاء</string>
+    <string name="editor_relink_unreadable">تعذر فتح الملف المحدد. اختر فيديو أو صورة محلية صالحة.</string>
+
+    <!-- Neon Preview Rail & Transport & Timeline -->
+    <string name="rail_home">الرئيسية</string>
+    <string name="rail_theme">المظهر</string>
+    <string name="rail_play">تشغيل</string>
+    <string name="rail_pause">إيقاف</string>
+    <string name="rail_proxy_auto">PRX:ت</string>
+    <string name="rail_proxy_on">PRX:م</string>
+    <string name="rail_proxy_off">PRX:ع</string>
+    <string name="rail_ab">A/B</string>
+    <string name="rail_looks">الألوان</string>
+    <string name="rail_trans">انتقال</string>
+    <string name="rail_text">نص</string>
+    <string name="rail_nudge">دقيق</string>
+    <string name="rail_lock">قفل</string>
+    <string name="rail_free">حر</string>
+    <string name="rail_snap">جذب</string>
+    <string name="rail_export">تصدير</string>
+    <string name="rail_dock">رصيف</string>
+    <string name="rail_max">تكبير</string>
+    <string name="transport_mark">علامة</string>
+    <string name="transport_in">بداية</string>
+    <string name="transport_out">نهاية</string>
+    <string name="transport_loop">تكرار</string>
+    <string name="timeline_ripple_on">التتابع: مفعّل</string>
+    <string name="timeline_ripple_gap">التتابع: فراغ</string>
+    <string name="timeline_split">قسم</string>
+    <string name="timeline_freeze">تجميد</string>
+    <string name="timeline_snap_img">لقطة</string>
+    <string name="timeline_move_left">◀ مقطع</string>
+    <string name="timeline_move_right">مقطع ▶</string>
+    <string name="timeline_delete">حذف</string>
+    <string name="timeline_prev_mk">◀ علامة</string>
+    <string name="timeline_next_mk">علامة ▶</string>
+
+    <!-- Preview Stage HUD -->
+    <string name="preview_tier_proxy_gen">بروكسي…</string>
+    <string name="preview_tier_proxy">بروكسي</string>
+    <string name="preview_tier_scrub">تحريك 0.65x</string>
+    <string name="preview_tier_live">مباشر 0.85x</string>
+    <string name="preview_tier_orig_hd">أصلي HD</string>
+    <string name="preview_tier_hd">HD 1.0x</string>
+    <string name="preview_bypass_badge">الأصلي · مقارنة</string>
+    <string name="preview_split_raw">أصلي</string>
+    <string name="preview_split_ab">A/B %1$d%%</string>
+    <string name="preview_split_after">بعد</string>
+
+    <!-- Looks / LUT Overlay -->
+    <string name="look_category_all">الكل</string>
+    <string name="look_category_cinema">سينما</string>
+    <string name="look_category_film">فيلم</string>
+    <string name="look_category_vintage">كلاسيكي</string>
+    <string name="look_tag_natural">طبيعي</string>
+    <string name="look_preset_original">الأصلي</string>
+    <string name="look_preset_rec709">Rec.709 طبيعي</string>
+    <string name="look_preset_teal_orange">سماوي وبرتقالي</string>
+    <string name="look_preset_night_steel">فولاذ ليلي</string>
+    <string name="look_preset_cyber_neon">نيون سايبر</string>
+    <string name="look_preset_kodak_2383">Kodak 2383 مطبوع</string>
+    <string name="look_preset_fuji_eterna">Fuji Eterna ناعم</string>
+    <string name="look_preset_warm_sepia">سيبيا دافئ 1978</string>
+    <string name="look_preset_faded_16mm">16مم باهت مطفي</string>
+    <string name="look_ab_wipe">مسح A/B</string>
+    <string name="look_hold_bypass">اضغط للمقارنة</string>
+    <string name="look_original_active">الأصلي</string>
+    <string name="look_strength">القوة</string>
+
+    <!-- Transition Editor Overlay -->
+    <string name="trans_header">الانتقال · %1$s</string>
+    <string name="trans_timing_summary">دخول %1$d · ثبات %2$d · خروج %3$dمس</string>
+    <string name="trans_in_style">نمط الدخول: %1$s ↻</string>
+    <string name="trans_out_style">نمط الخروج: %1$s ↻</string>
+    <string name="trans_label_in">دخول %1$dمس</string>
+    <string name="trans_label_hold">ثبات %1$dمس</string>
+    <string name="trans_label_out">خروج %1$dمس</string>
+    <string name="trans_phase_match_main">مطابق للرئيسي</string>
+    <string name="trans_type_cut">قطع</string>
+    <string name="trans_type_dissolve">تلاشي</string>
+    <string name="trans_type_dip_black">غمس أسود</string>
+    <string name="trans_type_dip_cyan">غمس سماوي</string>
+    <string name="trans_type_slide_left">انزلاق يسار</string>
+    <string name="trans_type_slide_right">انزلاق يمين</string>
+    <string name="trans_type_slide_up">انزلاق أعلى</string>
+    <string name="trans_type_slide_down">انزلاق أسفل</string>
+    <string name="trans_type_push">دفع</string>
+    <string name="trans_type_wipe_h">مسح أفقي</string>
+    <string name="trans_type_wipe_v">مسح رأسي</string>
+    <string name="trans_type_wipe_diag">مسح قطري</string>
+    <string name="trans_type_zoom_in">تكبير</string>
+    <string name="trans_type_zoom_out">تصغير</string>
+    <string name="trans_type_spin_whip">دوران سريع</string>
+    <string name="trans_type_glitch_flash">وميض غليتش</string>
+    <string name="trans_easing_linear">خطي</string>
+    <string name="trans_easing_ease_in">تسارع</string>
+    <string name="trans_easing_ease_out">تباطؤ</string>
+    <string name="trans_easing_ease_in_out">سلس</string>
+    <string name="trans_easing_snappy">سريع</string>
+
+    <!-- Text Fonts & Styles Overlay -->
+    <string name="text_editor_title">خطوط وأنماط النص</string>
+    <string name="text_editor_add">+ إضافة نص</string>
+    <string name="text_editor_empty_hint">اضغط + إضافة نص أو اختر طبقة نص على الخط الزمني.</string>
+    <string name="text_align_short_left">يسار</string>
+    <string name="text_align_short_center">وسط</string>
+    <string name="text_align_short_right">يمين</string>
+    <string name="text_pill_stroke">حدود</string>
+    <string name="text_pill_glow">توهج</string>
+    <string name="text_pill_pill">خلفية</string>
+    <string name="text_size_fmt">الحجم %1$d</string>
+    <string name="text_track_fmt">التباعد %1$d</string>
+    <string name="font_clean_sans">Sans صافي</string>
+    <string name="font_bold_display">عريض</string>
+    <string name="font_condensed_cinema">سينما مكثف</string>
+    <string name="font_mono_tech">تقني أحادي</string>
+    <string name="font_serif_editorial">تحريري Serif</string>
+    <string name="font_neon_italic">نيون مائل</string>
+
+    <!-- Export Overlay -->
+    <string name="export_title">تصدير MEDIA3 دون اتصال</string>
+    <string name="export_button_fmt">تصدير %1$s</string>
+    <string name="export_rendering_fmt">جارٍ التصيير %1$s · %2$d%%</string>
+    <string name="export_saved_fmt">تم الحفظ: %1$s</string>
+    <string name="export_low_storage_fmt">مساحة منخفضة · يحتاج ~%1$s، المتاح %2$s فقط.</string>
+    <string name="export_use_fast_draft">استخدام مسودة سريعة</string>
+    <string name="export_profile_fast_draft">مسودة سريعة</string>
+    <string name="export_profile_fast_draft_sub">720p · 30fps · 4.5 Mbps H.264</string>
+    <string name="export_profile_balanced_1080p">متوازن 1080p</string>
+    <string name="export_profile_balanced_1080p_sub">1080p · 30fps · 12 Mbps H.264</string>
+    <string name="export_profile_high_quality">جودة عالية</string>
+    <string name="export_profile_high_quality_sub">2160p · 60fps · 28 Mbps HEVC</string>
+    <string name="export_error_no_clips">لا توجد مقاطع على الخط الزمني للتصدير.</string>
+    <string name="export_error_missing_media">الوسائط الأصلية مفقودة للمقطع \'%1$s\'. أعد الربط أو احذف المقطع قبل التصدير.</string>
+</resources>

@@ -1,5 +1,6 @@
 package com.rorn.editor.domain.repository
 
+import com.rorn.editor.domain.model.FrameSnapshot
 import com.rorn.editor.domain.model.NormalizedTransform
 import com.rorn.editor.domain.model.PreviewLayerSpec
 import com.rorn.editor.domain.model.ProjectEditorMetadata
@@ -18,7 +19,10 @@ interface ClipTransformRepository {
     /** Hot stream of timestamp markers sorted chronologically. */
     fun observeProjectMarkers(projectId: String): Flow<List<TimelineMarker>>
 
-    /** Hot stream of persisted project editing settings (preset, intensity, loop, ripple). */
+    /** Hot stream of captured reference snapshots / freeze assets. */
+    fun observeProjectSnapshots(projectId: String): Flow<List<FrameSnapshot>>
+
+    /** Hot stream of persisted project editing settings (preset, intensity, loop, ripple, proxyMode). */
     fun observeProjectMetadata(projectId: String): Flow<ProjectEditorMetadata>
 
     /**
@@ -33,18 +37,24 @@ interface ClipTransformRepository {
      */
     fun updateProjectLayersTransient(projectId: String, layers: List<PreviewLayerSpec>)
 
+    fun updateProjectMarkersTransient(projectId: String, markers: List<TimelineMarker>)
+
+    fun updateProjectSnapshotsTransient(projectId: String, snapshots: List<FrameSnapshot>)
+
     /**
      * Persists finalized clip transform coordinates to Room DB on IO dispatcher.
      */
     suspend fun persistTransform(clipId: String, transform: NormalizedTransform)
 
     /**
-     * Atomically commits the full clip list + project metadata checkpoint to Room DB.
+     * Atomically commits the full clip list + project metadata + optional markers/snapshots to Room DB.
      */
     suspend fun persistProjectSnapshot(
         projectId: String,
         layers: List<PreviewLayerSpec>,
         metadata: ProjectEditorMetadata,
+        markers: List<TimelineMarker>? = null,
+        snapshots: List<FrameSnapshot>? = null,
     )
 
     suspend fun upsertMarker(marker: TimelineMarker)

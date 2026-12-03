@@ -140,3 +140,86 @@ object StudioPresetCatalog {
     fun findById(id: String): LivePresetOption =
         PRESETS.firstOrNull { it.id == id } ?: PRESETS.first()
 }
+
+/**
+ * Pure deterministic 1D LUT curve shared between the live OpenGL ES preview ([ShaderProgramCache])
+ * and offline Media3 Transformer export ([RornColorGradeGlEffect]) so exported colors match preview 1:1.
+ */
+object StudioLutCurve {
+    fun computeRgb(lutId: String, tInput: Float): Triple<Float, Float, Float> {
+        val t = tInput.coerceIn(0f, 1f)
+        return when (lutId) {
+            "rec709" -> {
+                val s = t * t * (3f - 2f * t)
+                val v = lerp(t, s, 0.22f)
+                Triple(v, v, v)
+            }
+            "teal_orange" -> Triple(
+                (t + 0.08f * t - 0.04f * (1f - t)).coerceIn(0f, 1f),
+                (t + 0.02f * (1f - t)).coerceIn(0f, 1f),
+                (t + 0.11f * (1f - t) - 0.08f * t).coerceIn(0f, 1f),
+            )
+            "kodak_2383" -> {
+                val s = t * t * (3f - 2f * t)
+                val base = lerp(t, s, 0.35f)
+                Triple(
+                    (base * 1.04f + 0.015f).coerceIn(0f, 1f),
+                    (base * 0.99f).coerceIn(0f, 1f),
+                    (base * 0.93f + 0.02f * (1f - base)).coerceIn(0f, 1f),
+                )
+            }
+            "fuji_eterna" -> {
+                val lifted = (0.045f + t * 0.92f).coerceIn(0f, 1f)
+                Triple(
+                    (lifted * 0.98f).coerceIn(0f, 1f),
+                    (lifted * 1.02f).coerceIn(0f, 1f),
+                    (lifted * 1.01f).coerceIn(0f, 1f),
+                )
+            }
+            "night_steel" -> {
+                val gamma = Math.pow(t.toDouble(), 1.12).toFloat()
+                Triple(
+                    (gamma * 0.88f).coerceIn(0f, 1f),
+                    (gamma * 0.96f).coerceIn(0f, 1f),
+                    (gamma * 1.12f + 0.03f * (1f - gamma)).coerceIn(0f, 1f),
+                )
+            }
+            "cyber_neon" -> Triple(
+                (t * 0.92f + 0.08f * t * t).coerceIn(0f, 1f),
+                (t * 1.06f + 0.04f * (1f - t)).coerceIn(0f, 1f),
+                (t * 1.14f + 0.05f * (1f - t)).coerceIn(0f, 1f),
+            )
+            "vintage_sepia" -> {
+                val warm = (0.03f + t * 0.94f).coerceIn(0f, 1f)
+                Triple(
+                    (warm * 1.08f + 0.03f).coerceIn(0f, 1f),
+                    (warm * 0.97f + 0.01f).coerceIn(0f, 1f),
+                    (warm * 0.80f).coerceIn(0f, 1f),
+                )
+            }
+            "vintage_16mm" -> {
+                val matte = (0.07f + t * 0.86f).coerceIn(0f, 1f)
+                Triple(
+                    (matte * 1.02f).coerceIn(0f, 1f),
+                    (matte * 0.99f + 0.01f * (1f - t)).coerceIn(0f, 1f),
+                    (matte * 1.04f + 0.02f * (1f - t)).coerceIn(0f, 1f),
+                )
+            }
+            else -> Triple(t, t, t)
+        }
+    }
+
+    val ALL_LUT_IDS = listOf(
+        "none",
+        "rec709",
+        "teal_orange",
+        "kodak_2383",
+        "fuji_eterna",
+        "night_steel",
+        "cyber_neon",
+        "vintage_sepia",
+        "vintage_16mm",
+    )
+
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+}

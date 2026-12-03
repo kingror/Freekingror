@@ -61,6 +61,11 @@ object ExportPresetCatalog {
 sealed interface ExportJobState {
     data object Idle : ExportJobState
     data class Exporting(val profile: ExportPresetProfile, val progressPercent: Int) : ExportJobState
+    data class InsufficientStorage(
+        val profile: ExportPresetProfile,
+        val requiredBytes: Long,
+        val availableBytes: Long,
+    ) : ExportJobState
     data class Completed(val outputPath: String, val profile: ExportPresetProfile, val durationMs: Long) : ExportJobState
     data class Failed(val message: String) : ExportJobState
 }

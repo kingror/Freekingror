@@ -1,13 +1,17 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
   CalendarClock,
+  Check,
+  ChevronDown,
   Download,
   Eye,
   Film,
   FileVideo,
+  Globe,
   LayoutTemplate,
+  Palette,
   Plus,
   Search,
   Settings,
@@ -29,6 +33,16 @@ import {
   filterProjectTemplates,
   type TemplateCategory,
 } from '../engine/projectTemplates';
+import {
+  STUDIO_LANGUAGES,
+  STUDIO_THEMES,
+  formatStudioString,
+  getStudioLanguageOption,
+  getStudioStrings,
+  getStudioThemeOption,
+  type StudioLanguageId,
+  type StudioThemeId,
+} from '../engine/studioPreferences';
 import { RornLogo } from './RornLogo';
 import { TemplatePreviewModal } from './TemplatePreviewModal';
 import type { WatermarkSettings } from '../engine/watermark';
@@ -36,6 +50,10 @@ import type { WatermarkSettings } from '../engine/watermark';
 interface HomeScreenProps {
   projects: SavedProjectRecord[];
   archivedProjects: ArchivedProjectRecord[];
+  studioTheme: StudioThemeId;
+  studioLanguage: StudioLanguageId;
+  onChangeTheme: (themeId: StudioThemeId) => void;
+  onChangeLanguage: (languageId: StudioLanguageId) => void;
   onCreateNew: () => void;
   onCreateFromTemplate: (templateId: string, customTitle?: string) => void;
   onOpenProject: (projectId: string) => void;
@@ -54,6 +72,10 @@ interface HomeScreenProps {
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   projects,
   archivedProjects,
+  studioTheme,
+  studioLanguage,
+  onChangeTheme,
+  onChangeLanguage,
   onCreateNew,
   onCreateFromTemplate,
   onOpenProject,
@@ -73,7 +95,42 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
   const [workspaceTab, setWorkspaceTab] = useState<'active' | 'archive'>('active');
   const [archiveNotice, setArchiveNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
   const importZipInputRef = useRef<HTMLInputElement>(null);
+  const headerControlsRef = useRef<HTMLDivElement>(null);
+
+  const t = useMemo(() => getStudioStrings(studioLanguage), [studioLanguage]);
+  const activeLanguageOpt = useMemo(
+    () => getStudioLanguageOption(studioLanguage),
+    [studioLanguage]
+  );
+  const activeThemeOpt = useMemo(() => getStudioThemeOption(studioTheme), [studioTheme]);
+
+  useEffect(() => {
+    if (!themeMenuOpen && !languageMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (
+        headerControlsRef.current &&
+        !headerControlsRef.current.contains(e.target as Node)
+      ) {
+        setThemeMenuOpen(false);
+        setLanguageMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setThemeMenuOpen(false);
+        setLanguageMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [themeMenuOpen, languageMenuOpen]);
 
   const filteredTemplates = useMemo(
     () =>
@@ -139,42 +196,316 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   return (
     <div
       data-testid="rorn-home-screen"
-      className="min-h-[100dvh] w-full flex flex-col bg-[#070A12] text-[#F3F4F6] overflow-y-auto studio-scroll"
+      data-rorn-theme={studioTheme}
+      dir={activeLanguageOpt.dir}
+      lang={studioLanguage}
+      style={{
+        backgroundColor: activeThemeOpt.bgHex,
+        color: activeThemeOpt.textPrimaryHex,
+      }}
+      className="min-h-[100dvh] w-full flex flex-col overflow-y-auto studio-scroll transition-colors duration-200"
     >
-      {/* Top Header: Left-Top Cool Animated RORN Logo + Title */}
-      <header className="shrink-0 border-b border-cyan-500/15 bg-[#0B101D]/90 backdrop-blur-md px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
+      {/* Top Header: Cool Animated RORN Logo + Visible Language Switcher, Theme Switcher, Formats & Settings */}
+      <header
+        style={{
+          backgroundColor: activeThemeOpt.headerHex,
+          borderColor: activeThemeOpt.borderColor,
+        }}
+        className="relative z-30 shrink-0 border-b backdrop-blur-md px-3 sm:px-8 min-h-16 py-2 flex items-center justify-between gap-2 sm:gap-4 flex-wrap"
+      >
+        <div className="flex items-center gap-3 min-w-0">
           <RornLogo size={36} animated />
-          <div className="flex flex-col leading-none">
+          <div className="flex flex-col leading-none min-w-0">
             <span className="text-xl sm:text-2xl font-bold tracking-[0.22em] rorn-wordmark-cool">
               RORN
             </span>
-            <span className="text-[10px] font-medium tracking-[0.14em] text-cyan-300/70 uppercase mt-0.5">
-              Studio Workspace
+            <span
+              className="text-[10px] font-medium tracking-[0.14em] uppercase mt-0.5 truncate"
+              style={{ color: activeThemeOpt.accentCyanHex }}
+            >
+              {t.studioWorkspace}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div
+          ref={headerControlsRef}
+          className="flex flex-wrap items-center gap-2 justify-end"
+        >
+          {/* Language Switcher Button + 6-Language Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              data-testid="home-language-btn"
+              aria-haspopup="menu"
+              aria-expanded={languageMenuOpen}
+              aria-label={`${t.languageLabel}: ${activeLanguageOpt.nativeName}`}
+              onClick={() => {
+                setLanguageMenuOpen((open) => !open);
+                setThemeMenuOpen(false);
+              }}
+              style={{
+                backgroundColor: activeThemeOpt.cardHex,
+                borderColor: languageMenuOpen
+                  ? activeThemeOpt.accentCyanHex
+                  : activeThemeOpt.borderColor,
+                color: activeThemeOpt.textPrimaryHex,
+              }}
+              className="flex items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 py-2 text-xs font-medium hover:brightness-125 transition-all min-h-[38px] whitespace-nowrap shrink-0"
+            >
+              <Globe
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: activeThemeOpt.accentBlueHex }}
+                aria-hidden="true"
+              />
+              <span
+                style={{
+                  backgroundColor: activeThemeOpt.accentBlueHex,
+                  color: '#000000',
+                }}
+                className="text-[10px] font-mono-tabular font-extrabold px-1.5 py-0.5 rounded leading-none"
+              >
+                {activeLanguageOpt.badgeCode}
+              </span>
+              <span className="hidden md:inline font-semibold">
+                {activeLanguageOpt.nativeName}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-75 shrink-0" aria-hidden="true" />
+            </button>
+
+            {languageMenuOpen && (
+              <div
+                role="menu"
+                data-testid="home-language-menu"
+                aria-label={t.appLanguageSection}
+                style={{
+                  backgroundColor: activeThemeOpt.surfaceHex,
+                  borderColor: activeThemeOpt.accentCyanHex,
+                  color: activeThemeOpt.textPrimaryHex,
+                }}
+                className="absolute end-0 top-full mt-2 w-56 rounded-xl border p-1.5 shadow-[0_18px_45px_rgba(0,0,0,0.85)] z-50 space-y-1"
+              >
+                <div
+                  className="px-2.5 py-1 text-[10px] font-mono-tabular uppercase tracking-wider"
+                  style={{ color: activeThemeOpt.textMutedHex }}
+                >
+                  {t.appLanguageSection}
+                </div>
+                {STUDIO_LANGUAGES.map((lang) => {
+                  const selected = lang.id === studioLanguage;
+                  return (
+                    <button
+                      key={lang.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      data-testid={`home-language-option-${lang.id}`}
+                      onClick={() => {
+                        onChangeLanguage(lang.id);
+                        setLanguageMenuOpen(false);
+                      }}
+                      style={{
+                        backgroundColor: selected ? activeThemeOpt.cardHex : 'transparent',
+                        borderColor: selected ? activeThemeOpt.accentCyanHex : 'transparent',
+                      }}
+                      className="w-full rounded-lg border px-2.5 py-2 text-xs flex items-center justify-between gap-2 hover:bg-white/10 transition-colors"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          style={{
+                            backgroundColor: selected
+                              ? activeThemeOpt.accentCyanHex
+                              : activeThemeOpt.cardHex,
+                            color: selected ? '#000000' : activeThemeOpt.accentBlueHex,
+                          }}
+                          className="text-[10px] font-mono-tabular font-bold px-1.5 py-0.5 rounded"
+                        >
+                          {lang.badgeCode}
+                        </span>
+                        <span
+                          className="font-semibold truncate"
+                          style={{
+                            color: selected
+                              ? activeThemeOpt.accentCyanHex
+                              : activeThemeOpt.textPrimaryHex,
+                          }}
+                        >
+                          {lang.nativeName}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {lang.dir === 'rtl' && (
+                          <span className="text-[9px] font-mono-tabular px-1 py-0.5 rounded border border-cyan-400/40 text-cyan-300">
+                            RTL
+                          </span>
+                        )}
+                        {selected && (
+                          <Check
+                            className="w-3.5 h-3.5"
+                            style={{ color: activeThemeOpt.accentCyanHex }}
+                          />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Theme Switcher Button + 3-Theme Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              data-testid="home-theme-btn"
+              aria-haspopup="menu"
+              aria-expanded={themeMenuOpen}
+              aria-label={`${t.themeLabel}: ${t[activeThemeOpt.labelKey]}`}
+              onClick={() => {
+                setThemeMenuOpen((open) => !open);
+                setLanguageMenuOpen(false);
+              }}
+              style={{
+                backgroundColor: activeThemeOpt.cardHex,
+                borderColor: themeMenuOpen
+                  ? activeThemeOpt.accentCyanHex
+                  : activeThemeOpt.borderColor,
+                color: activeThemeOpt.textPrimaryHex,
+              }}
+              className="flex items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 py-2 text-xs font-medium hover:brightness-125 transition-all min-h-[38px] whitespace-nowrap shrink-0"
+            >
+              <Palette
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: activeThemeOpt.accentCyanHex }}
+                aria-hidden="true"
+              />
+              <span
+                className="w-2.5 h-2.5 rounded-full border border-white/30 shrink-0"
+                style={{ backgroundColor: activeThemeOpt.accentCyanHex }}
+                aria-hidden="true"
+              />
+              <span className="font-semibold">{t[activeThemeOpt.labelKey]}</span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-75 shrink-0" aria-hidden="true" />
+            </button>
+
+            {themeMenuOpen && (
+              <div
+                role="menu"
+                data-testid="home-theme-menu"
+                aria-label={t.appThemeSection}
+                style={{
+                  backgroundColor: activeThemeOpt.surfaceHex,
+                  borderColor: activeThemeOpt.accentCyanHex,
+                  color: activeThemeOpt.textPrimaryHex,
+                }}
+                className="absolute end-0 top-full mt-2 w-64 rounded-xl border p-1.5 shadow-[0_18px_45px_rgba(0,0,0,0.85)] z-50 space-y-1"
+              >
+                <div
+                  className="px-2.5 py-1 text-[10px] font-mono-tabular uppercase tracking-wider"
+                  style={{ color: activeThemeOpt.textMutedHex }}
+                >
+                  {t.appThemeSection}
+                </div>
+                {STUDIO_THEMES.map((opt) => {
+                  const selected = opt.id === studioTheme;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      data-testid={`home-theme-option-${opt.id}`}
+                      onClick={() => {
+                        onChangeTheme(opt.id);
+                        setThemeMenuOpen(false);
+                      }}
+                      style={{
+                        backgroundColor: selected ? opt.bgHex : 'transparent',
+                        borderColor: selected ? opt.accentCyanHex : 'transparent',
+                      }}
+                      className="w-full rounded-lg border px-2.5 py-2 text-start flex items-center justify-between gap-2 hover:bg-white/10 transition-colors"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="w-5 h-5 rounded-md border flex items-center justify-center shrink-0"
+                          style={{
+                            backgroundColor: opt.bgHex,
+                            borderColor: opt.accentCyanHex,
+                          }}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: opt.accentCyanHex }}
+                          />
+                        </span>
+                        <div className="min-w-0">
+                          <div
+                            className="text-xs font-bold truncate"
+                            style={{
+                              color: selected ? opt.accentCyanHex : opt.textPrimaryHex,
+                            }}
+                          >
+                            {t[opt.labelKey]}
+                          </div>
+                          <div
+                            className="text-[10px] truncate"
+                            style={{ color: opt.textMutedHex }}
+                          >
+                            {t[opt.subtitleKey]}
+                          </div>
+                        </div>
+                      </div>
+                      {selected && (
+                        <Check
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: opt.accentCyanHex }}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={onOpenFormats}
-            className="flex items-center gap-1.5 rounded-lg border border-cyan-400/20 bg-[#101829] px-3 py-2 text-xs font-medium text-sky-100 hover:bg-[#162238] transition-colors min-h-[38px] whitespace-nowrap shrink-0"
+            style={{
+              backgroundColor: activeThemeOpt.cardHex,
+              borderColor: activeThemeOpt.borderColor,
+              color: activeThemeOpt.textPrimaryHex,
+            }}
+            className="flex items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 py-2 text-xs font-medium hover:brightness-125 transition-all min-h-[38px] whitespace-nowrap shrink-0"
           >
-            <FileVideo className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Formats</span>
+            <FileVideo
+              className="w-3.5 h-3.5 shrink-0"
+              style={{ color: activeThemeOpt.accentBlueHex }}
+              aria-hidden="true"
+            />
+            <span>{t.formats}</span>
           </button>
+
           {onOpenSettings && (
             <button
               type="button"
               data-testid="home-settings-btn"
-              onClick={onOpenSettings}
-              aria-label="Settings & Storage Cache"
-              title="Storage & Auto-Save"
-              className="flex items-center gap-1.5 rounded-lg border border-cyan-400/20 bg-[#101829] px-3 py-2 text-xs font-medium text-sky-100 hover:bg-[#162238] transition-colors min-h-[38px] whitespace-nowrap shrink-0"
+              onClick={() => {
+                setThemeMenuOpen(false);
+                setLanguageMenuOpen(false);
+                onOpenSettings();
+              }}
+              aria-label={t.studioSettingsTitle}
+              title={t.studioSettingsTitle}
+              style={{
+                backgroundColor: activeThemeOpt.cardHex,
+                borderColor: activeThemeOpt.accentCyanHex,
+                color: activeThemeOpt.accentCyanHex,
+              }}
+              className="flex items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 py-2 text-xs font-semibold hover:brightness-125 transition-all min-h-[38px] whitespace-nowrap shrink-0"
             >
-              <Settings className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="hidden sm:inline">Settings</span>
+              <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t.settings}</span>
             </button>
           )}
         </div>
@@ -183,18 +514,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       {/* Main Home Content */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-10 flex flex-col gap-8">
         {/* Left-Center Hero Action Row with + NEW button */}
-        <section className="relative overflow-hidden rounded-2xl border border-cyan-400/20 bg-gradient-to-br from-[#0F172A] via-[#0B1222] to-[#080D1A] p-6 sm:p-8 shadow-2xl">
+        <section
+          style={{
+            backgroundColor: activeThemeOpt.surfaceHex,
+            borderColor: activeThemeOpt.borderColor,
+          }}
+          className="relative overflow-hidden rounded-2xl border p-6 sm:p-8 shadow-2xl"
+        >
           <div
             aria-hidden="true"
             className="pointer-events-none absolute -right-12 -top-12 h-56 w-56 rounded-full bg-cyan-500/10 blur-3xl"
           />
           <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="max-w-xl">
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                Create &amp; Edit in 4K
+              <h1
+                className="text-2xl sm:text-3xl font-bold tracking-tight"
+                style={{ color: activeThemeOpt.textPrimaryHex }}
+              >
+                {t.heroTitle}
               </h1>
-              <p className="mt-1.5 text-sm text-slate-300">
-                Start a fresh multi-track timeline or continue your recent edits right where you left off.
+              <p className="mt-1.5 text-sm" style={{ color: activeThemeOpt.textMutedHex }}>
+                {t.heroSubtitle}
               </p>
 
               {/* Prominent + NEW Button in Left/Center Zone */}
@@ -203,25 +543,46 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   type="button"
                   data-testid="home-new-project-btn"
                   onClick={onCreateNew}
-                  aria-label="+ NEW Project"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-500 px-7 py-3.5 text-sm sm:text-base font-bold tracking-wider text-slate-950 shadow-[0_8px_30px_rgba(56,189,248,0.35)] hover:brightness-110 active:scale-[0.98] transition-all min-h-[48px] whitespace-nowrap shrink-0"
+                  aria-label={`+ ${t.newButton}`}
+                  style={{
+                    backgroundImage: `linear-gradient(90deg, ${activeThemeOpt.accentCyanHex}, ${activeThemeOpt.accentBlueHex})`,
+                    color: '#000000',
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl px-7 py-3.5 text-sm sm:text-base font-bold tracking-wider shadow-[0_8px_30px_rgba(0,243,255,0.28)] hover:brightness-110 active:scale-[0.98] transition-all min-h-[48px] whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
-                  <span>NEW</span>
+                  <span>{t.newButton}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={scrollToTemplates}
                   data-testid="home-browse-templates-btn"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#101829] px-5 py-3.5 text-sm font-semibold text-slate-100 hover:bg-[#17233B] transition-colors min-h-[48px] whitespace-nowrap shrink-0"
+                  style={{
+                    backgroundColor: activeThemeOpt.cardHex,
+                    borderColor: activeThemeOpt.borderColor,
+                    color: activeThemeOpt.textPrimaryHex,
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border px-5 py-3.5 text-sm font-semibold hover:brightness-125 transition-colors min-h-[48px] whitespace-nowrap shrink-0"
                 >
-                  <LayoutTemplate className="w-4 h-4 text-cyan-300" aria-hidden="true" />
-                  <span>Templates ({VIDEO_PROJECT_TEMPLATES.length})</span>
+                  <LayoutTemplate
+                    className="w-4 h-4"
+                    style={{ color: activeThemeOpt.accentCyanHex }}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {t.templatesLabel} ({VIDEO_PROJECT_TEMPLATES.length})
+                  </span>
                 </button>
 
-                <span className="text-xs text-slate-400 font-mono-tabular">
-                  {projects.length} active · {archivedProjects.length} archived
+                <span
+                  className="text-xs font-mono-tabular"
+                  style={{ color: activeThemeOpt.textMutedHex }}
+                >
+                  {formatStudioString(t.activeArchivedStats, {
+                    active: projects.length,
+                    archived: archivedProjects.length,
+                  })}
                 </span>
               </div>
             </div>
@@ -239,12 +600,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <div>
               <h2
                 id="project-templates-heading"
-                className="text-base sm:text-lg font-semibold text-white tracking-tight"
+                className="text-base sm:text-lg font-semibold tracking-tight"
+                style={{ color: activeThemeOpt.textPrimaryHex }}
               >
-                Project Templates
+                {t.projectTemplatesTitle}
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Preview pre-configured tracks, dummy clips, and markers before applying
+              <p className="text-xs mt-0.5" style={{ color: activeThemeOpt.textMutedHex }}>
+                {t.projectTemplatesSubtitle}
               </p>
             </div>
 
@@ -290,8 +652,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   type="text"
                   value={templateSearch}
                   onChange={(e) => setTemplateSearch(e.target.value)}
-                  placeholder="Search templates..."
-                  className="w-full min-h-[40px] rounded-lg border border-white/10 bg-[#0D1322] pl-8 pr-8 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/60"
+                  placeholder={t.searchTemplatesPlaceholder}
+                  className="w-full min-h-[40px] rounded-lg border border-white/10 bg-[#0D1322] ps-8 pe-8 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/60"
                 />
                 {templateSearch && (
                   <button
@@ -401,7 +763,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                           className="min-h-[38px] px-3.5 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-xs font-semibold text-slate-950 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
                         >
                           <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Use Template</span>
+                          <span>{t.useTemplate}</span>
                         </button>
                       </div>
                     </div>
@@ -422,21 +784,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <div>
               <h2
                 id="recent-projects-heading"
-                className="text-base sm:text-lg font-semibold text-white tracking-tight"
+                className="text-base sm:text-lg font-semibold tracking-tight"
+                style={{ color: activeThemeOpt.textPrimaryHex }}
               >
-                {workspaceTab === 'active' ? 'Recent Projects' : 'Project Archive'}
+                {workspaceTab === 'active' ? t.recentProjects : t.projectArchive}
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                {workspaceTab === 'active'
-                  ? 'Auto-saved locally — archive older edits as compressed .zip packages anytime'
-                  : 'Compressed .rorn.zip backups stored locally without permanent deletion'}
+              <p className="text-xs mt-0.5" style={{ color: activeThemeOpt.textMutedHex }}>
+                {workspaceTab === 'active' ? t.recentProjectsSub : t.projectArchiveSub}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="tablist"
-                aria-label="Workspace projects view"
+                aria-label={t.recentProjects}
                 className="flex items-center gap-1 p-1 rounded-lg bg-[#0D1322] border border-white/10"
               >
                 <button
@@ -445,13 +806,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   aria-selected={workspaceTab === 'active'}
                   data-testid="workspace-tab-active"
                   onClick={() => setWorkspaceTab('active')}
+                  style={
+                    workspaceTab === 'active'
+                      ? { backgroundColor: activeThemeOpt.accentCyanHex, color: '#000000' }
+                      : undefined
+                  }
                   className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[32px] ${
                     workspaceTab === 'active'
-                      ? 'bg-cyan-400 text-slate-950 font-semibold'
+                      ? 'font-semibold'
                       : 'text-slate-300 hover:text-white hover:bg-white/5'
                   }`}
                 >
-                  Active ({projects.length})
+                  {t.activeTab} ({projects.length})
                 </button>
                 <button
                   type="button"
@@ -466,7 +832,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   }`}
                 >
                   <Archive className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Archive ({archivedProjects.length})</span>
+                  <span>
+                    {t.archiveTab} ({archivedProjects.length})
+                  </span>
                 </button>
               </div>
 
@@ -476,16 +844,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 accept=".zip,application/zip"
                 onChange={handleImportZipChange}
                 className="hidden"
-                aria-label="Import project ZIP archive"
+                aria-label={t.importZip}
               />
               <button
                 type="button"
                 data-testid="import-archive-zip-btn"
                 onClick={() => importZipInputRef.current?.click()}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-white/15 bg-[#0D1322] hover:bg-[#141D33] text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                style={{
+                  backgroundColor: activeThemeOpt.cardHex,
+                  borderColor: activeThemeOpt.borderColor,
+                }}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg border hover:brightness-125 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
               >
                 <Upload className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
-                <span>Import .zip</span>
+                <span>{t.importZip}</span>
               </button>
             </div>
           </div>
@@ -516,14 +888,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             projects.length === 0 ? (
               <div
                 data-testid="active-projects-empty-state"
-                className="rounded-2xl border border-dashed border-white/15 bg-[#0C1220] p-10 text-center space-y-2"
+                style={{
+                  backgroundColor: activeThemeOpt.surfaceHex,
+                  borderColor: activeThemeOpt.borderColor,
+                }}
+                className="rounded-2xl border border-dashed p-10 text-center space-y-2"
               >
                 <Film className="w-8 h-8 text-cyan-400/70 mx-auto mb-2" />
-                <p className="text-sm font-medium text-slate-200">No active projects in workspace</p>
-                <p className="text-xs text-slate-400">
-                  Start with <strong className="text-cyan-300">+ NEW</strong>, choose a template above
-                  {archivedProjects.length > 0 ? ', or restore a zipped project from Archive.' : '.'}
-                </p>
+                <p className="text-sm font-medium text-slate-200">{t.noActiveProjects}</p>
                 {archivedProjects.length > 0 && (
                   <button
                     type="button"
@@ -531,7 +903,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 min-h-[36px]"
                   >
                     <Archive className="w-3.5 h-3.5" />
-                    <span>View Archived ({archivedProjects.length})</span>
+                    <span>
+                      {t.archiveTab} ({archivedProjects.length})
+                    </span>
                   </button>
                 )}
               </div>
@@ -544,13 +918,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   <article
                     key={proj.id}
                     data-testid={`project-card-${proj.id}`}
-                    className="group relative flex flex-col overflow-hidden rounded-xl border border-white/10 bg-[#0D1322] hover:border-cyan-400/45 transition-all shadow-lg"
+                    style={{
+                      backgroundColor: activeThemeOpt.cardHex,
+                      borderColor: activeThemeOpt.borderColor,
+                    }}
+                    className="group relative flex flex-col overflow-hidden rounded-xl border hover:brightness-110 transition-all shadow-lg"
                   >
                     <button
                       type="button"
                       onClick={() => onOpenProject(proj.id)}
                       aria-label={`Open project ${proj.title}`}
-                      className="flex flex-col text-left flex-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-t-xl"
+                      className="flex flex-col text-start flex-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-t-xl"
                     >
                       {/* Thumbnail */}
                       <div className="relative h-36 w-full bg-[#090E19] overflow-hidden border-b border-white/10">
@@ -598,7 +976,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         <div className="w-full">
                           <div className="mb-1 flex items-center justify-between text-[11px]">
                             <span className="text-slate-400">
-                              Progress · {proj.clipCount} {proj.clipCount === 1 ? 'clip' : 'clips'}
+                              {proj.clipCount} {proj.clipCount === 1 ? 'clip' : 'clips'}
                             </span>
                             <span className="font-mono-tabular font-semibold text-cyan-300">
                               {proj.progressPct}%
@@ -626,21 +1004,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenProject(proj.id)}
-                        className="text-xs font-medium text-cyan-300 hover:text-cyan-200 py-1 whitespace-nowrap"
+                        style={{ color: activeThemeOpt.accentCyanHex }}
+                        className="text-xs font-medium hover:brightness-125 py-1 whitespace-nowrap"
                       >
-                        Open in Editor →
+                        {t.openInEditor}
                       </button>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
                           data-testid={`archive-project-btn-${proj.id}`}
                           onClick={() => handleArchiveClick(proj.id)}
-                          aria-label={`Archive project ${proj.title}`}
+                          aria-label={`${t.archiveBtn} ${proj.title}`}
                           title="Zip & Archive locally"
                           className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/25 flex items-center gap-1 transition-colors whitespace-nowrap"
                         >
                           <Archive className="w-3 h-3" />
-                          <span>Archive</span>
+                          <span>{t.archiveBtn}</span>
                         </button>
                         <button
                           type="button"
